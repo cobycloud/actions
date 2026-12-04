@@ -3,7 +3,7 @@ name: Reusable Docker Compose Stack
 on:
   workflow_call:
     inputs:
-      runner: {type: string, required: false, default: self-hosted}
+      runner: {type: string, required: false, default: sad-lewin}
       environment: {type: string, required: false, default: production}
       compose-file: {type: string, required: true}
       project-name: {type: string, required: true}
