@@ -100,6 +100,7 @@ order = 70
             Path("tests/test_workspace.py"), "def test_workspace():\n    assert True\n"
         )
         package("qualification-facade")
+        write(Path(".gitignore"), "__pycache__/\n.pytest_cache/\n.venv/\n")
         workspace.run("git", "init", "--quiet")
         workspace.run(
             "git",

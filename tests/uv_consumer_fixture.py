@@ -246,6 +246,21 @@ def qualify_publication(workspace, invoke, bundle, members, tasks):
     ssot("registry", "sync-statuses", ".")
     ssot("release", "certify", ".", "--release-id", release)
     ssot("release", "promote", ".", "--release-id", release)
+    run("git", "add", ".ssot")
+    run(
+        "git",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--quiet",
+        "-m",
+        "Promote qualified core artifacts",
+    )
+    bundle = tasks / "promoted-bundle"
+    invoke("build", str(bundle))
+    assert json.loads((bundle / "plan.json").read_text())["members"] == members
     invoke("release-check", str(bundle), release)
     source = json.loads((bundle / "plan.json").read_text())["source"]
 
