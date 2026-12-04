@@ -1,0 +1,186 @@
+name: uv workspace distributions
+
+on:
+  workflow_call:
+    inputs:
+      actions-revision:
+        description: Full cobycloud/actions SHA, matching the reusable workflow pin.
+        type: string
+        required: true
+      python-versions:
+        description: JSON array of workspace interpreter versions.
+        type: string
+        required: true
+      artifact-python-versions:
+        description: JSON array of interpreter versions for isolated artifact tests.
+        type: string
+        required: true
+      ssot-spec:
+        type: string
+        required: true
+      license-plugin:
+        description: Optional discovered distribution providing the dependency-license test.
+        type: string
+        default: ""
+      release-id:
+        description: Optional promoted SSOT release for PyPI delivery.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.12"
+  SHARED_DIR: .cobycloud-actions
+
+jobs:
+  policy:
+    name: ${{ matrix.gate }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [Index, README, Ruff, ty, SSOT validation, SSOT linked tests]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: ${{ env.SHARED_DIR }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - if: matrix.gate == 'Index'
+        run: uv run --locked python "$SHARED_DIR/actions/_lib/uv_distributions.py" index
+      - if: matrix.gate == 'README'
+        run: uv run --locked python "$SHARED_DIR/actions/_lib/uv_distributions.py" readmes
+      - if: matrix.gate == 'Ruff'
+        run: uv run --locked ruff check tests pkgs
+      - if: matrix.gate == 'ty'
+        run: uv run --locked --all-packages ty check tests pkgs
+      - if: matrix.gate == 'SSOT validation'
+        run: uv run --locked ssot validate .
+      - if: matrix.gate == 'SSOT linked tests'
+        env:
+          SSOT_SPEC: ${{ inputs.ssot-spec }}
+        run: |
+          uv run --locked --all-packages ssot spec run-tests . --id "$SSOT_SPEC" --evidence-output "$RUNNER_TEMP/linked-tests.json"
+          uv run --locked python "$SHARED_DIR/actions/_lib/uv_distributions.py" ssot-report "$RUNNER_TEMP/linked-tests.json"
+      - if: matrix.gate == 'SSOT linked tests' && always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ssot-linked-tests
+          path: ${{ runner.temp }}/linked-tests.json
+          if-no-files-found: error
+
+  workspace:
+    name: Workspace pytest (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(inputs.python-versions) }}
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: ${{ env.SHARED_DIR }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - run: uv run --locked --all-packages python "$SHARED_DIR/actions/_lib/uv_distributions.py" workspace
+
+  build:
+    name: Isolated wheel and sdist builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: ${{ env.SHARED_DIR }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - run: uv run --locked python "$SHARED_DIR/actions/_lib/uv_distributions.py" build "$RUNNER_TEMP/uv-distributions"
+      - if: inputs.release-id != ''
+        env:
+          RELEASE_ID: ${{ inputs.release-id }}
+        run: uv run --locked python "$SHARED_DIR/actions/_lib/uv_distributions.py" release-check "$RUNNER_TEMP/uv-distributions" "$RELEASE_ID"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: uv-distributions
+          path: ${{ runner.temp }}/uv-distributions
+          if-no-files-found: error
+
+  isolation:
+    name: Installed artifacts pytest (Python ${{ matrix.python }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(inputs.artifact-python-versions) }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: ${{ env.SHARED_DIR }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: uv-distributions
+          path: ${{ runner.temp }}/uv-distributions
+      - env:
+          CELL_PYTHON: ${{ matrix.python }}
+          LICENSE_PLUGIN: ${{ inputs.license-plugin }}
+        run: |
+          uv run --locked python "$SHARED_DIR/actions/_lib/uv_distributions.py" isolated "$RUNNER_TEMP/uv-distributions" \
+            --python "$CELL_PYTHON" --license-plugin "$LICENSE_PLUGIN"
+
+  required:
+    name: Required uv workspace checks
+    if: always()
+    needs: [policy, workspace, build, isolation]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          POLICY: ${{ needs.policy.result }}
+          WORKSPACE: ${{ needs.workspace.result }}
+          BUILD: ${{ needs.build.result }}
+          ISOLATION: ${{ needs.isolation.result }}
+        run: |
+          for result in "$POLICY" "$WORKSPACE" "$BUILD" "$ISOLATION"; do
+            test "$result" = success || exit 1
+          done
