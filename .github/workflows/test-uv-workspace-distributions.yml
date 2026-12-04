@@ -1,0 +1,27 @@
+name: Qualify uv workspace distributions
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/*uv-workspace-distributions.yml
+      - actions/_lib/uv_distributions.py
+      - actions/uv-workspace-pypi-publish/**
+      - tests/test_uv_distributions.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - run: uv run --no-project --python 3.12 --with packaging==26.4 python -m unittest discover -s tests -p test_uv_distributions.py -v

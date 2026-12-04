@@ -1,0 +1,38 @@
+name: Publish verified uv workspace artifacts
+description: Publish a verified distribution bundle using PyPI Trusted Publishing.
+inputs:
+  source:
+    description: Expected commit SHA of the verified candidate.
+    required: true
+  registry:
+    description: pypi.org or test.pypi.org.
+    default: pypi.org
+  python:
+    description: Python version for the clean registry installation.
+    default: "3.12"
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      with:
+        version: "0.13.6"
+        enable-cache: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: uv-distributions
+        path: ${{ runner.temp }}/uv-distributions
+    - shell: bash
+      env:
+        SOURCE: ${{ inputs.source }}
+        REGISTRY: ${{ inputs.registry }}
+        SMOKE_PYTHON: ${{ inputs.python }}
+      run: |
+        uv run --no-project --python 3.12 --with packaging==26.4 \
+          python "$GITHUB_ACTION_PATH/../_lib/uv_distributions.py" publish "$RUNNER_TEMP/uv-distributions" \
+          --source "$SOURCE" --registry "$REGISTRY" --python "$SMOKE_PYTHON"
+    - if: always()
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      with:
+        name: pypi-delivery
+        path: ${{ runner.temp }}/uv-distributions/delivery.json
+        if-no-files-found: warn
