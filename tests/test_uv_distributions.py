@@ -21,7 +21,8 @@ def write(path, content):
 
 def package(name, dependency=None):
     module = name.replace("-", "_")
-    directory = Path("pkgs/010-python") / name
+    layer = "010-core" if name.endswith("-core") else "070-facade"
+    directory = Path("pkgs") / layer / name
     dependency_name = dependency.replace("-", "_") if dependency else ""
     requirements = json.dumps([f"{dependency}==0.1.0"] if dependency else [])
     manifest = f"""
@@ -80,8 +81,11 @@ dev = [{include-group = "test"}, "index.toml==0.3.2"]
 schema_version = "1.1.0"
 packages = []
 [[layers]]
-id = "010-python"
+id = "010-core"
 order = 10
+[[layers]]
+id = "070-facade"
+order = 70
 """,
         )
         write(
