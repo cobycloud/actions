@@ -19,9 +19,9 @@ on:
         type: string
         required: true
       license-plugin:
-        description: Optional discovered distribution providing the dependency-license test.
+        description: Locked dependency-license plugin; use the workspace wheel when qualifying the plugin itself.
         type: string
-        default: ""
+        default: "license-gate"
       release-id:
         description: Optional promoted SSOT release for PyPI delivery.
         type: string

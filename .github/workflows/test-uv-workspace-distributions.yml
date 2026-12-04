@@ -7,6 +7,7 @@ on:
       - actions/_lib/uv_distributions.py
       - actions/uv-workspace-pypi-publish/**
       - tests/test_uv_distributions.py
+      - tests/uv_consumer_fixture.py
   workflow_dispatch:
 
 permissions:
@@ -24,4 +25,4 @@ jobs:
         with:
           version: "0.13.6"
           enable-cache: false
-      - run: uv run --no-project --python 3.12 --with packaging==26.4 python -m unittest discover -s tests -p test_uv_distributions.py -v
+      - run: uv run --no-project --python 3.12 --with readme-standards==0.1.6 --with packaging==26.4 python -m unittest discover -s tests -p test_uv_distributions.py -v

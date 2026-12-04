@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import unittest
+
+from uv_consumer_fixture import configure_guide, qualify_publication
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -30,6 +32,9 @@ def package(name, dependency=None):
 name = "{name}"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
+description = "Qualification consumer for the shared uv workflow"
+license = "MIT"
+readme = "README.md"
 dependencies = {requirements}
 
 [build-system]
@@ -61,6 +66,9 @@ class WorkspaceQualification(unittest.TestCase):
         root = """
 [project]
 name = "fixture-workspace"
+description = "Two-member governance qualification"
+license = "MIT"
+readme = "README.md"
 version = "0.0.0"
 requires-python = ">=3.12,<3.13"
 
@@ -71,8 +79,8 @@ package = false
 members = ["pkgs/*/*"]
 
 [dependency-groups]
-test = ["pytest==9.2.0"]
-dev = [{include-group = "test"}, "index.toml==0.3.2"]
+test = ["pytest==9.2.0", "license-gate==0.1.0"]
+dev = [{include-group = "test"}, "index.toml==0.3.2", "readme-standards==0.1.6", "ssot-registry==0.3.0"]
 """
         write(Path("pyproject.toml"), root)
         write(
@@ -92,6 +100,7 @@ order = 70
             Path("tests/test_workspace.py"), "def test_workspace():\n    assert True\n"
         )
         package("qualification-facade")
+        write(Path(".gitignore"), "__pycache__/\n.pytest_cache/\n.venv/\n")
         workspace.run("git", "init", "--quiet")
         workspace.run(
             "git",
@@ -121,37 +130,62 @@ order = 70
             )
             return result.returncode
 
+        configure_guide(Path("."), "fixture-workspace", "tests/test_workspace.py")
+        configure_guide(
+            Path("pkgs/070-facade/qualification-facade"),
+            "qualification-facade",
+            "tests/test_public_api.py",
+        )
         workspace.run("uv", "lock")
         invoke("index", "--refresh")
         invoke("workspace")
 
         package("qualification-core")
         package("qualification-facade", "qualification-core")
+        configure_guide(
+            Path("pkgs/010-core/qualification-core"),
+            "qualification-core",
+            "tests/test_public_api.py",
+        )
+        self.assertNotEqual(invoke("readmes", check=False), 0)
+        configure_guide(
+            Path("pkgs/070-facade/qualification-facade"),
+            "qualification-facade",
+            "tests/test_public_api.py",
+        )
         workspace.run("uv", "lock")
         self.assertNotEqual(invoke("index", check=False), 0)
         invoke("index", "--refresh")
         invoke("workspace")
 
-        # The consumer separately qualifies the README gate against real wheel metadata.
-        # This generated fixture exercises the workspace, build, and installed artifact paths.
-        executable = workspace.interpreter(Path(".venv").resolve())
-        command = """
-import importlib.util
-from pathlib import Path
-import sys
-from unittest.mock import patch
-spec = importlib.util.spec_from_file_location("pipeline", sys.argv[1])
-pipeline = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(pipeline)
-run = pipeline.run
-def without_readme(*args, **kwargs):
-    if args[0] != "readme-standards":
-        return run(*args, **kwargs)
-with patch.object(pipeline, "run", side_effect=without_readme):
-    pipeline.build(Path(sys.argv[2]))
-"""
+        workspace.run(
+            "git",
+            "add",
+            "pkgs",
+            "tests/test_workspace.py",
+            "pyproject.toml",
+            "uv.lock",
+            "index.toml",
+            "README.md",
+            "LICENSE",
+            "brands.toml",
+            "example.py",
+            "expected.txt",
+        )
+        workspace.run(
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "Two-package consumer",
+        )
+        invoke("readmes")
         bundle = tasks / "bundle"
-        workspace.run(str(executable), "-c", command, str(SCRIPT), str(bundle))
+        invoke("build", str(bundle))
         members = json.loads((bundle / "plan.json").read_text(encoding="utf-8"))[
             "members"
         ]
@@ -162,12 +196,51 @@ with patch.object(pipeline, "run", side_effect=without_readme):
         self.assertEqual(members[1]["dependencies"], ["qualification-core"])
         invoke("isolated", str(bundle), "--python", "3.12")
 
+        # Verify that a source guide which diverges from the built wheel fails.
+        guide = Path(members[0]["path"]) / "README.md"
+        original = guide.read_bytes()
+        guide.write_bytes(original + b"\\nConsumer metadata drift.\\n")
+        result = subprocess.run(
+            [
+                "uv",
+                "run",
+                "--locked",
+                "readme-standards",
+                "check",
+                "--root",
+                members[0]["path"],
+                "--wheel",
+                str(next((bundle / members[0]["name"]).glob("*.whl"))),
+            ]
+        )
+        self.assertNotEqual(result.returncode, 0)
+        guide.write_bytes(original)
+
+        qualify_publication(workspace, invoke, bundle, members, tasks)
+
         # Even when editable tests pass, shipping a damaged wheel must fail the install gate.
         wheel = next((bundle / "qualification-core").glob("*.whl"))
         wheel.write_bytes(wheel.read_bytes() + b"tampered")
         self.assertNotEqual(
             invoke("isolated", str(bundle), "--python", "3.12", check=False), 0
         )
+
+    def test_reject_invalid_publication_scope(self):
+        member = {
+            "name": "core",
+            "version": "1",
+            "files": {"core.whl": "hash"},
+            "pypi": True,
+        }
+        for invalid in (
+            [],
+            [member, member],
+            [{**member, "name": "extra"}],
+            [{**member, "version": "2"}],
+            [{**member, "files": {}}],
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                workspace.validate_selection([member], invalid)
 
     def test_publisher_reuses_verified_files_and_stops_on_conflict(self):
         members = [
@@ -216,6 +289,14 @@ with patch.object(pipeline, "run", side_effect=without_readme):
             patch.object(workspace, "run", side_effect=command),
         ):
             bundle = Path(directory)
+            workspace.write_json(
+                bundle / "publication.json",
+                {
+                    "source": "fixture",
+                    "registry": "test.pypi.org",
+                    "distributions": members,
+                },
+            )
             with self.assertRaisesRegex(RuntimeError, "interrupted"):
                 workspace.deliver(bundle, "fixture", "test.pypi.org", "3.12")
             self.assertEqual(uploads, ["core"])

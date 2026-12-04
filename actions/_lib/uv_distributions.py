@@ -304,6 +304,8 @@ def isolated(bundle, python_version, license_plugin):
             capture=True,
         ).strip()
     )
+    if license_plugin != "license-gate":
+        raise ValueError("The installed-artifact gate requires license-gate")
     tested = 0
     with TemporaryDirectory(prefix="uv-distributions-") as directory:
         temporary = Path(directory).resolve()
@@ -325,6 +327,19 @@ def isolated(bundle, python_version, license_plugin):
         with constraints.open("a", encoding="utf-8") as stream:
             for name, wheel in wheels.items():
                 stream.write(f"\n{name} @ {wheel.resolve().as_uri()}\n")
+        locked_plugin_version = None
+        if license_plugin not in wheels:
+            versions = {
+                row["version"]
+                for row in document(root / "uv.lock")["package"]
+                if row["name"] == license_plugin
+                and row.get("source", {}).get("registry") == "https://pypi.org/simple"
+            }
+            if len(versions) != 1:
+                raise ValueError(
+                    "Lock exactly one published license-gate version in the root test group"
+                )
+            locked_plugin_version = versions.pop()
         root_requirements = test_requirements(document(root / "pyproject.toml"))
         for member in members:
             if not SpecifierSet(member["requires_python"]).contains(version):
@@ -343,11 +358,13 @@ def isolated(bundle, python_version, license_plugin):
                 venv = cell / "venv"
                 run("uv", "venv", "--python", python_version, str(venv), cwd=cell)
                 python = interpreter(venv)
-                plugin = (
-                    [str(wheels[license_plugin])]
-                    if license_plugin and license_plugin != member["name"]
-                    else []
-                )
+                plugin = []
+                if member["name"] != license_plugin:
+                    plugin.append(
+                        str(wheels[license_plugin])
+                        if license_plugin in wheels
+                        else f"license-gate=={locked_plugin_version}"
+                    )
                 active_constraints = cell / "constraints.txt"
                 active_constraints.write_text(
                     "".join(
@@ -375,14 +392,10 @@ def isolated(bundle, python_version, license_plugin):
                     cwd=cell,
                 )
                 check_install(python, member, cell)
-                audit = (
-                    [
-                        f"--pylicense-package={member['name']}",
-                        "--pylicense-mode=aggregate",
-                    ]
-                    if license_plugin
-                    else []
-                )
+                audit = [
+                    f"--pylicense-package={member['name']}",
+                    "--pylicense-mode=aggregate",
+                ]
                 run(
                     str(python),
                     "-I",
@@ -404,7 +417,7 @@ def isolated(bundle, python_version, license_plugin):
                 ]
                 if len(passed) == len(license_cases):
                     raise ValueError(f"{member['name']}: no native tests passed")
-                if license_plugin and len(license_cases) != 1:
+                if len(license_cases) != 1:
                     raise ValueError(
                         f"{member['name']}: expected exactly one passing license audit"
                     )
@@ -433,16 +446,21 @@ def deliver(bundle, source, registry, python_version):
     from time import sleep
 
     members = load_bundle(bundle, source)
-    eligible = {row["name"] for row in members if row["pypi"]}
+    approval = json.loads((bundle / "publication.json").read_text(encoding="utf-8"))
+    if approval["source"] != source or approval["registry"] != registry:
+        raise ValueError("Publication approval differs from candidate or registry")
+    eligible = validate_selection(members, approval["distributions"])
     if not eligible:
         raise ValueError("No PyPI-eligible distributions")
     for member in members:
-        if member["name"] in eligible and not set(member["dependencies"]).issubset(
-            eligible
-        ):
-            raise ValueError(
-                f"{member['name']} depends on an internal-only distribution"
-            )
+        if member["name"] in eligible:
+            for dependency in set(member["dependencies"]) - eligible:
+                sibling = next(row for row in members if row["name"] == dependency)
+                remote = registry_files(registry, sibling)
+                if not all(remote.get(k) == v for k, v in sibling["files"].items()):
+                    raise ValueError(
+                        f"Unapproved prerequisite {dependency} must already be available with verified hashes"
+                    )
     registry_index = f"https://{registry}/simple/"
     upload_url = (
         f"https://{registry if registry != 'pypi.org' else 'upload.pypi.org'}/legacy/"
@@ -530,16 +548,92 @@ def verify_ssot_report(path):
         raise ValueError("SSOT linked cases must pass")
 
 
+def validate_selection(members, distributions):
+    candidates = {row["name"]: row for row in members}
+    selected = set()
+    if not isinstance(distributions, list) or not distributions:
+        raise ValueError("Empty publication scope")
+    for target in distributions:
+        name = target["name"]
+        member = candidates.get(name)
+        if not member or not member["pypi"] or name in selected:
+            raise ValueError(f"Invalid publication target: {name}")
+        if target["version"] != member["version"] or target["files"] != member["files"]:
+            raise ValueError(f"Publication version or hashes differ for {name}")
+        selected.add(name)
+    return selected
+
+
 def verify_release(bundle, release_id):
     registry = json.loads(Path(".ssot/registry.json").read_text(encoding="utf-8"))
     (release,) = [row for row in registry["releases"] if row["id"] == release_id]
     if release["status"] != "promoted":
         raise ValueError(f"{release_id}: expected promoted SSOT release")
     members = load_bundle(bundle, run("git", "rev-parse", "HEAD", capture=True).strip())
-    if not any(
-        member["pypi"] and member["version"] == release["version"] for member in members
+    snapshots = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in Path(".ssot/releases").glob("*/release.snapshot.json")
+    ]
+    (snapshot,) = [s for s in snapshots if s["release"]["id"] == release_id]
+    boundaries = set(release["boundary_ids"])
+    if (
+        snapshot["release"] != release
+        or not boundaries
+        or boundaries != {b["id"] for b in snapshot["boundaries"] if b["frozen"]}
     ):
-        raise ValueError(f"{release_id}: no eligible member has the release version")
+        raise ValueError("Expected a matching frozen promotion snapshot")
+    approvals = []
+    for evidence in snapshot["evidence"]:
+        if (
+            evidence["id"] not in release["evidence_ids"]
+            or evidence["status"] != "passed"
+        ):
+            continue
+        relative = evidence["path"]
+        path = Path(relative).resolve()
+        if (
+            not path.is_relative_to(Path.cwd())
+            or digest(path) != snapshot["file_hashes"][relative]
+        ):
+            raise ValueError(f"Promotion evidence hash differs: {relative}")
+        if path.suffix != ".json":
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "publication" in data:
+            approvals.append(data["publication"])
+    if len(approvals) != 1:
+        raise ValueError(
+            "Expected exactly one explicit publication scope in promoted evidence"
+        )
+    (approval,) = approvals
+    if (
+        approval["release_id"] != release_id
+        or set(approval["boundary_ids"]) != boundaries
+        or approval["registry"] not in {"pypi.org", "test.pypi.org"}
+    ):
+        raise ValueError("Publication scope differs from release, boundary or registry")
+    validate_selection(members, approval["distributions"])
+    for index, boundary in enumerate(sorted(boundaries)):
+        report = bundle / f"boundary-tests-{index}.json"
+        run(
+            "uv",
+            "run",
+            "--locked",
+            "--all-packages",
+            "ssot",
+            "boundary",
+            "run-tests",
+            ".",
+            "--id",
+            boundary,
+            "--evidence-output",
+            str(report),
+        )
+        verify_ssot_report(report)
+    write_json(
+        bundle / "publication.json",
+        {**approval, "source": run("git", "rev-parse", "HEAD", capture=True).strip()},
+    )
 
 
 def main():
@@ -554,7 +648,9 @@ def main():
         command.add_argument("bundle", type=Path)
         if name != "build":
             command.add_argument("--python", required=True)
-    commands.choices["isolated"].add_argument("--license-plugin", default="")
+    commands.choices["isolated"].add_argument(
+        "--license-plugin", default="license-gate"
+    )
     commands.choices["publish"].add_argument("--source", required=True)
     commands.choices["publish"].add_argument(
         "--registry", choices=["pypi.org", "test.pypi.org"], default="pypi.org"
