@@ -34,7 +34,7 @@ jobs:
   plan:
     runs-on:
       group: portwyrm-deployment
-      labels: [self-hosted, Linux, X64, vm104]
+      labels: [Linux, X64, vm104]
     outputs:
       artifact-name: ${{ steps.artifact.outputs.name }}
     steps:
@@ -157,7 +157,7 @@ jobs:
     needs: plan
     runs-on:
       group: portwyrm-deployment
-      labels: [self-hosted, Linux, X64, vm104]
+      labels: [Linux, X64, vm104]
     environment: deployment
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v5
