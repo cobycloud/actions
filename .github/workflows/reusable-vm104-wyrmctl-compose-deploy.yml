@@ -19,6 +19,9 @@ on:
       source-ref: {type: string, required: false, default: ""}
       source-path: {type: string, required: false, default: ".deployment-source"}
       plan-only: {type: boolean, required: false, default: false}
+      sealed-promotion: {type: boolean, required: false, default: false}
+      reviewed-artifact-name: {type: string, required: false, default: ""}
+      reviewed-seal: {type: string, required: false, default: ""}
 
 permissions:
   contents: read
@@ -33,6 +36,7 @@ env:
 
 jobs:
   plan:
+    if: ${{ !inputs.sealed-promotion || inputs.plan-only }}
     runs-on:
       group: portwyrm-deployment
       labels: [self-hosted, Linux, X64, vm104]
@@ -144,6 +148,16 @@ jobs:
           certificate-mode: create
       - name: Seal reviewed plan
         run: sha256sum deployment-evidence/wyrmctl-plan.json > deployment-evidence/plan.sha256
+      - name: Seal reviewed target and rollback image
+        if: ${{ inputs.sealed-promotion }}
+        uses: cobycloud/actions/actions/vm104-reviewed-compose-promotion@f11bf3ffb9b82ee8f7ba5f47c652a75a51d41044
+        with:
+          operation: capture
+          owner: ${{ inputs.owner }}
+          public-host: ${{ inputs.public-host }}
+          project: ${{ inputs.compose-project }}
+          service: ${{ inputs.public-service }}
+          containers: ${{ inputs.containers-json }}
       - id: artifact
         shell: bash
         run: echo "name=vm104-${{ inputs.owner }}-plan-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
@@ -155,7 +169,10 @@ jobs:
           retention-days: 14
 
   apply:
-    if: ${{ !inputs.plan-only }}
+    if: >-
+      ${{ always() && !cancelled() && !inputs.plan-only &&
+      ((!inputs.sealed-promotion && needs.plan.result == 'success') ||
+      (inputs.sealed-promotion && needs.plan.result == 'skipped')) }}
     needs: plan
     runs-on:
       group: portwyrm-deployment
@@ -211,8 +228,24 @@ jobs:
           echo "PUBLIC_HOST=$REQUESTED_PUBLIC_HOST" >> "$GITHUB_ENV"
           echo "PORTWYRM_CERT_PATH=$cert_path" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.sealed-promotion }}
         with:
           name: ${{ needs.plan.outputs.artifact-name }}
+          path: deployment-evidence
+      - name: Require the selected promotion receipt
+        if: ${{ inputs.sealed-promotion }}
+        shell: bash
+        env:
+          REVIEWED_ARTIFACT: ${{ inputs.reviewed-artifact-name }}
+          REVIEWED_SEAL: ${{ inputs.reviewed-seal }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEWED_ARTIFACT" == reviewed-vm104-* ]]
+          [[ "$REVIEWED_SEAL" =~ ^[a-f0-9]{64}$ ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ inputs.sealed-promotion }}
+        with:
+          name: ${{ inputs.reviewed-artifact-name }}
           path: deployment-evidence
       - name: Verify reviewed plan and load automation identity
         id: portwyrm
@@ -234,6 +267,45 @@ jobs:
         with:
           operation: acquire
           lock-name: vm104
+      - name: Compare with current VM104 state under the lease
+        if: ${{ inputs.sealed-promotion }}
+        uses: ./.cobycloud-actions/actions/wyrmctl-plan
+        with:
+          desired-state: ${{ inputs.desired-state }}
+          owner: ${{ inputs.owner }}
+          artifact-out: deployment-evidence/live-plan.json
+          repository: ${{ github.repository }}
+          environment: production
+          commit: ${{ github.sha }}
+          base-url: ${{ steps.portwyrm.outputs.base-url }}
+          identity: ${{ steps.portwyrm.outputs.identity }}
+          secret: ${{ steps.portwyrm.outputs.secret }}
+          certificate-mode: create
+      - name: Verify exact reviewed plan and retain rollback image
+        if: ${{ inputs.sealed-promotion }}
+        uses: cobycloud/actions/actions/vm104-reviewed-compose-promotion@f11bf3ffb9b82ee8f7ba5f47c652a75a51d41044
+        with:
+          operation: verify
+          reviewed-seal: ${{ inputs.reviewed-seal }}
+          owner: ${{ inputs.owner }}
+          public-host: ${{ inputs.public-host }}
+          project: ${{ inputs.compose-project }}
+          service: ${{ inputs.public-service }}
+          containers: ${{ inputs.containers-json }}
+      - name: Apply exact verified no-op route artifact
+        if: ${{ inputs.sealed-promotion }}
+        uses: ./.cobycloud-actions/actions/wyrmctl-apply
+        with:
+          artifact: deployment-evidence/wyrmctl-plan.json
+          repository: ${{ github.repository }}
+          environment: production
+          commit: ${{ github.sha }}
+          base-url: ${{ steps.portwyrm.outputs.base-url }}
+          identity: ${{ steps.portwyrm.outputs.identity }}
+          secret: ${{ steps.portwyrm.outputs.secret }}
+          report: deployment-evidence/wyrmctl-apply.json
+          audit-log: deployment-evidence/wyrmctl-audit.json
+          rollback-plan: deployment-evidence/wyrmctl-rollback.json
       - name: Build and deploy reviewed Compose stack
         shell: bash
         env:
@@ -251,6 +323,7 @@ jobs:
           "${compose[@]}" build --pull
           "${compose[@]}" up --detach --remove-orphans --force-recreate
       - uses: ./.cobycloud-actions/actions/wyrmctl-apply
+        if: ${{ !inputs.sealed-promotion }}
         with:
           artifact: deployment-evidence/wyrmctl-plan.json
           repository: ${{ github.repository }}
