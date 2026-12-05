@@ -157,10 +157,16 @@ def promote(bundle):
     ssot("release", "certify", ".", "--release-id", release)
     ssot("release", "promote", ".", "--release-id", release)
     workspace.verify_release(bundle, release)
-    workspace.write_json(bundle / "rehearsal-proof.json", proof)
+    (bundle / "rehearsal-proof.json").write_bytes(report.read_bytes())
+    (snapshot,) = [
+        path
+        for path in Path(".ssot/releases").glob("*/release.snapshot.json")
+        if json.loads(path.read_text(encoding="utf-8"))["release"]["id"] == release
+    ]
+    (bundle / "promotion.snapshot.json").write_bytes(snapshot.read_bytes())
 
 
-def rehearse(bundle, source):
+def rehearse(bundle, source, project=None):
     run = workspace.run
     approval = json.loads((bundle / "publication.json").read_text())
     (target,) = approval["distributions"]
@@ -217,7 +223,18 @@ def rehearse(bundle, source):
                     print("Missing and altered approvals blocked before upload")
                 finally:
                     path.write_bytes(original)
-                workspace.deliver(bundle, source, "test.pypi.org", "3.12")
+                for unapproved in server.members - {target["name"]}:
+                    try:
+                        workspace.deliver(
+                            bundle, source, "test.pypi.org", "3.12", unapproved
+                        )
+                    except ValueError as error:
+                        if "outside approved" not in str(error):
+                            raise
+                    else:
+                        raise AssertionError(f"Accepted unapproved {unapproved}")
+                assert not server.files
+                workspace.deliver(bundle, source, "test.pypi.org", "3.12", project)
         finally:
             server.shutdown()
             thread.join()
@@ -234,4 +251,6 @@ if __name__ == "__main__":
     if sys.argv[1] == "promote":
         promote(Path(sys.argv[2]))
     else:
-        rehearse(Path(sys.argv[2]), sys.argv[3])
+        rehearse(
+            Path(sys.argv[2]), sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None
+        )

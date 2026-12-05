@@ -1,6 +1,9 @@
 name: Publish verified uv workspace artifacts
 description: Publish a verified distribution bundle using PyPI Trusted Publishing.
 inputs:
+  project:
+    description: Optional approved member for a project-specific publisher environment.
+    default: ""
   scoped-approval:
     description: Qualification job SHA-256 of publication.json for scoped-release.
     default: ""
@@ -29,6 +32,7 @@ runs:
         path: ${{ runner.temp }}/uv-distributions
     - shell: bash
       env:
+        PROJECT: ${{ inputs.project }}
         APPROVAL: ${{ inputs.scoped-approval }}
         BUNDLE: ${{ inputs.bundle }}
         SOURCE: ${{ inputs.source }}
@@ -36,18 +40,19 @@ runs:
         SMOKE_PYTHON: ${{ inputs.python }}
       run: |
         if [[ "$BUNDLE" == scoped-release ]]; then
+          test -n "$APPROVAL"
           test "$(sha256sum "$RUNNER_TEMP/uv-distributions/publication.json" | cut -d' ' -f1)" = "$APPROVAL"
         fi
         if [[ "$REGISTRY" == loopback ]]; then
-          uv run --no-project --python 3.12 --with packaging==26.4 python "$GITHUB_ACTION_PATH/../_lib/uv_rehearsal.py" deliver "$RUNNER_TEMP/uv-distributions" "$SOURCE"
+          uv run --no-project --python 3.12 --with packaging==26.4 python "$GITHUB_ACTION_PATH/../_lib/uv_rehearsal.py" deliver "$RUNNER_TEMP/uv-distributions" "$SOURCE" "$PROJECT"
           exit 0
         fi
         uv run --no-project --python 3.12 --with packaging==26.4 \
           python "$GITHUB_ACTION_PATH/../_lib/uv_distributions.py" publish "$RUNNER_TEMP/uv-distributions" \
-          --source "$SOURCE" --registry "$REGISTRY" --python "$SMOKE_PYTHON"
+          --project "$PROJECT" --source "$SOURCE" --registry "$REGISTRY" --python "$SMOKE_PYTHON"
     - if: always()
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
       with:
-        name: pypi-delivery
+        name: ${{ inputs.project && format('pypi-delivery-{0}', inputs.project) || 'pypi-delivery' }}
         path: ${{ runner.temp }}/uv-distributions/delivery.json
         if-no-files-found: warn

@@ -515,7 +515,7 @@ def registry_files(registry, member):
     }
 
 
-def deliver(bundle, source, registry, python_version):
+def deliver(bundle, source, registry, python_version, project=None):
     from time import sleep
 
     members = load_bundle(bundle, source)
@@ -523,6 +523,10 @@ def deliver(bundle, source, registry, python_version):
     if approval["source"] != source or approval["registry"] != registry:
         raise ValueError("Publication approval differs from candidate or registry")
     eligible = validate_selection(members, approval["distributions"])
+    if project:
+        if project not in eligible:
+            raise ValueError(f"Project outside approved publication scope: {project}")
+        eligible = {project}
     if not eligible:
         raise ValueError("No PyPI-eligible distributions")
     for member in members:
@@ -728,6 +732,7 @@ def main():
     commands.choices["isolated"].add_argument(
         "--license-plugin", default="license-gate"
     )
+    commands.choices["publish"].add_argument("--project")
     commands.choices["publish"].add_argument("--source", required=True)
     commands.choices["publish"].add_argument(
         "--registry", choices=["pypi.org", "test.pypi.org"], default="pypi.org"
@@ -760,7 +765,9 @@ def main():
     elif args.command == "release-check":
         verify_release(args.bundle.resolve(), args.release_id)
     else:
-        deliver(args.bundle.resolve(), args.source, args.registry, args.python)
+        deliver(
+            args.bundle.resolve(), args.source, args.registry, args.python, args.project
+        )
 
 
 if __name__ == "__main__":
