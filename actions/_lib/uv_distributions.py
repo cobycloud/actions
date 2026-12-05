@@ -485,7 +485,7 @@ def registry_files(registry, member):
     }
 
 
-def deliver(bundle, source, registry, python_version):
+def deliver(bundle, source, registry, python_version, project=None):
     from time import sleep
 
     members = load_bundle(bundle, source)
@@ -495,14 +495,26 @@ def deliver(bundle, source, registry, python_version):
     eligible = validate_selection(members, approval["distributions"])
     if not eligible:
         raise ValueError("No PyPI-eligible distributions")
+    if project is not None:
+        if project not in eligible:
+            raise ValueError(f"{project}: project is outside the approved publication scope")
+        predecessors = set()
+        for member in members:
+            if member["name"] == project:
+                break
+            if member["name"] in eligible:
+                predecessors.add(member["name"])
+        eligible = {project}
+    else:
+        predecessors = set()
     for member in members:
         if member["name"] in eligible:
-            for dependency in set(member["dependencies"]) - eligible:
+            for dependency in sorted(predecessors | (set(member["dependencies"]) - eligible)):
                 sibling = next(row for row in members if row["name"] == dependency)
                 remote = registry_files(registry, sibling)
                 if not all(remote.get(k) == v for k, v in sibling["files"].items()):
                     raise ValueError(
-                        f"Unapproved prerequisite {dependency} must already be available with verified hashes"
+                        f"Prerequisite {dependency} must already be available with verified hashes"
                     )
     registry_index = f"https://{registry}/simple/"
     upload_url = (
@@ -607,7 +619,7 @@ def validate_selection(members, distributions):
     return selected
 
 
-def verify_release(bundle, release_id):
+def verify_release(bundle, release_id, project=None):
     registry = json.loads(Path(".ssot/registry.json").read_text(encoding="utf-8"))
     (release,) = [row for row in registry["releases"] if row["id"] == release_id]
     if release["status"] != "promoted":
@@ -655,7 +667,9 @@ def verify_release(bundle, release_id):
         or approval["registry"] not in {"pypi.org", "test.pypi.org"}
     ):
         raise ValueError("Publication scope differs from release, boundary or registry")
-    validate_selection(members, approval["distributions"])
+    selected = validate_selection(members, approval["distributions"])
+    if project is not None and project not in selected:
+        raise ValueError(f"{project}: project is outside the approved publication scope")
     for index, boundary in enumerate(sorted(boundaries)):
         report = bundle / f"boundary-tests-{index}.json"
         run(
@@ -695,6 +709,7 @@ def main():
         "--license-plugin", default="license-gate"
     )
     commands.choices["publish"].add_argument("--source", required=True)
+    commands.choices["publish"].add_argument("--project")
     commands.choices["publish"].add_argument(
         "--registry", choices=["pypi.org", "test.pypi.org"], default="pypi.org"
     )
@@ -703,6 +718,7 @@ def main():
     release = commands.add_parser("release-check")
     release.add_argument("bundle", type=Path)
     release.add_argument("release_id")
+    release.add_argument("--project")
     args = parser.parse_args()
     if args.command == "index":
         index_check(discover(), args.refresh)
@@ -722,9 +738,9 @@ def main():
     elif args.command == "ssot-report":
         verify_ssot_report(args.report)
     elif args.command == "release-check":
-        verify_release(args.bundle.resolve(), args.release_id)
+        verify_release(args.bundle.resolve(), args.release_id, args.project)
     else:
-        deliver(args.bundle.resolve(), args.source, args.registry, args.python)
+        deliver(args.bundle.resolve(), args.source, args.registry, args.python, args.project)
 
 
 if __name__ == "__main__":

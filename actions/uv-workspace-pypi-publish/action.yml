@@ -10,6 +10,9 @@ inputs:
   python:
     description: Python version for the clean registry installation.
     default: "3.12"
+  project:
+    description: Deliver one approved project using its own Trusted Publishing environment.
+    default: ""
 runs:
   using: composite
   steps:
@@ -26,10 +29,15 @@ runs:
         SOURCE: ${{ inputs.source }}
         REGISTRY: ${{ inputs.registry }}
         SMOKE_PYTHON: ${{ inputs.python }}
+        PROJECT: ${{ inputs.project }}
       run: |
+        project_args=()
+        if [[ -n "$PROJECT" ]]; then
+          project_args=(--project "$PROJECT")
+        fi
         uv run --no-project --python 3.12 --with packaging==26.4 \
           python "$GITHUB_ACTION_PATH/../_lib/uv_distributions.py" publish "$RUNNER_TEMP/uv-distributions" \
-          --source "$SOURCE" --registry "$REGISTRY" --python "$SMOKE_PYTHON"
+          --source "$SOURCE" --registry "$REGISTRY" --python "$SMOKE_PYTHON" "${project_args[@]}"
     - if: always()
       uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
       with:

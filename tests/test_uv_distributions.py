@@ -333,6 +333,12 @@ order = 70
                     "distributions": members,
                 },
             )
+            with self.assertRaisesRegex(ValueError, "outside the approved"):
+                workspace.deliver(bundle, "fixture", "test.pypi.org", "3.12", "other")
+            with self.assertRaisesRegex(ValueError, "Prerequisite core"):
+                workspace.deliver(bundle, "fixture", "test.pypi.org", "3.12", "facade")
+            self.assertEqual(uploads, [])
+            registry_reads.clear()
             with self.assertRaisesRegex(RuntimeError, "interrupted"):
                 workspace.deliver(bundle, "fixture", "test.pypi.org", "3.12")
             self.assertEqual(uploads, ["core"])

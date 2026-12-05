@@ -37,3 +37,10 @@ For a release, attach a passing JSON evidence record to the SSOT release before 
 ```
 
 Pass the promoted release ID to qualification. The shared helper checks the frozen promotion snapshot and evidence hashes, reruns boundary-linked tests, and writes the exact publication selection into the candidate bundle. Use the same Actions revision for the publisher. The publisher verifies the source revision, destination, selected member versions and file hashes. It checks already-published prerequisites outside the selection by digest and uploads approved members in dependency order. Previous bundles without explicit publication evidence need fresh qualification.
+
+When PyPI projects have separate Trusted Publishing environments, pass the
+normalized project to `release-check --project` and to the publish composite's
+`project` input. Both gates require the project to be in the promoted scope.
+The publisher requires each earlier approved project in the candidate order
+and each direct workspace prerequisite to be available with the verified
+hashes before it uploads the requested project.
