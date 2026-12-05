@@ -79,8 +79,8 @@ package = false
 members = ["pkgs/*/*"]
 
 [dependency-groups]
-test = ["pytest==9.2.0", "license-gate==0.1.0"]
-governance = ["index.toml==0.3.2", "readme-standards==0.2.0", "ssot-registry==0.3.0"]
+test = ["pytest==9.2.0", "license-gate==0.1.3"]
+governance = ["index.toml==0.3.5", "readme-standards==0.2.0", "ssot-registry==0.3.0"]
 dev = [{include-group = "test"}, {include-group = "governance"}]
 """
         write(Path("pyproject.toml"), root)
