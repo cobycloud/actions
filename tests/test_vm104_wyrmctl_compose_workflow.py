@@ -64,8 +64,8 @@ def test_vm104_workflow_validates_tls_coverage_before_plan_and_apply() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
 
     assert text.count("actions/wyrmctl-tls-coverage") == 3
-    assert text.count("desired-state: ${{ inputs.desired-state }}") == 4
-    assert text.count("public-host: ${{ inputs.public-host }}") == 3
+    assert text.count("desired-state: ${{ inputs.desired-state }}") == 5
+    assert text.count("public-host: ${{ inputs.public-host }}") == 5
     assert 'verify-live: "true"' in text
 
 
@@ -90,4 +90,22 @@ def test_vm104_workflow_plan_only_skips_the_entire_apply_job() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
 
     assert "plan-only: {type: boolean, required: false, default: false}" in text
-    assert re.search(r"(?m)^  apply:\n    if: \$\{\{ !inputs\.plan-only \}\}\n    needs: plan$", text)
+    assert "always() && !cancelled() && !inputs.plan-only" in text
+    assert "(!inputs.sealed-promotion && needs.plan.result == 'success')" in text
+    assert "(inputs.sealed-promotion && needs.plan.result == 'skipped')" in text
+
+
+def test_sealed_apply_verifies_live_state_and_retains_rollback_before_recreate() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    apply = text.split("\n  apply:\n", 1)[1]
+    assert "name: ${{ inputs.reviewed-artifact-name }}" in apply
+    assert "artifact-out: deployment-evidence/live-plan.json" in apply
+    assert "artifact: deployment-evidence/wyrmctl-plan.json" in apply
+    positions = [apply.index(step) for step in (
+        "Acquire VM104 mutation lease",
+        "Compare with current VM104 state under the lease",
+        "Verify exact reviewed plan and retain rollback image",
+        "Apply exact verified no-op route artifact",
+        "Build and deploy reviewed Compose stack",
+    )]
+    assert positions == sorted(positions)

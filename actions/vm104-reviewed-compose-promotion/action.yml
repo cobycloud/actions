@@ -1,0 +1,23 @@
+name: Seal or verify VM104 Compose promotion
+description: Bind the reviewed no-op route plan and retained rollback image to the exact Compose target.
+inputs:
+  operation: {description: Capture or verify, required: true}
+  owner: {description: Wyrmctl owner, required: true}
+  public-host: {description: Exact public hostname, required: true}
+  project: {description: Compose project, required: true}
+  service: {description: Compose service, required: true}
+  containers: {description: JSON list containing the app container, required: true}
+  reviewed-seal: {description: SHA-256 of the reviewed promotion receipt, required: false, default: ""}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        OPERATION: ${{ inputs.operation }}
+        OWNER: ${{ inputs.owner }}
+        PUBLIC_HOST: ${{ inputs.public-host }}
+        COMPOSE_PROJECT: ${{ inputs.project }}
+        PUBLIC_SERVICE: ${{ inputs.service }}
+        CONTAINERS: ${{ inputs.containers }}
+        REVIEWED_SEAL: ${{ inputs.reviewed-seal }}
+      run: python3 "${{ github.action_path }}/promotion.py"
