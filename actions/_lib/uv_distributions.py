@@ -12,6 +12,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from email.parser import BytesParser
 from graphlib import TopologicalSorter
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
@@ -21,6 +22,8 @@ from zipfile import ZipFile
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
+
+README_STANDARDS_VERSION = "0.2.0"
 
 
 def run(*command, cwd=None, capture=False, env=None):
@@ -40,8 +43,8 @@ def write_json(path, value):
     )
 
 
-def discover():
-    metadata = json.loads(
+def workspace_metadata():
+    return json.loads(
         run(
             "uv",
             "workspace",
@@ -52,6 +55,10 @@ def discover():
             capture=True,
         )
     )
+
+
+def discover():
+    metadata = workspace_metadata()
     root = Path.cwd()
     members = {}
     identities = {}
@@ -93,6 +100,42 @@ def discover():
     graph = {name: row["dependencies"] for name, row in sorted(members.items())}
     ordered = [members[name] for name in TopologicalSorter(graph).static_order()]
     return ordered
+
+
+def check_readmes():
+    try:
+        installed = version("readme-standards")
+    except PackageNotFoundError:
+        installed = "absent"
+    if installed != README_STANDARDS_VERSION:
+        raise ValueError(
+            f"The locked governance environment must install readme-standards=="
+            f"{README_STANDARDS_VERSION}; found {installed}"
+        )
+
+    root = Path.cwd().resolve()
+    member_paths = {
+        Path(row["path"]).resolve().relative_to(root)
+        for row in workspace_metadata()["members"]
+    }
+    expected = {Path("."): "workspace-guide-v1"}
+    expected.update(
+        (path, "package-guide-v1")
+        for path in sorted(member_paths)
+        if path != Path(".")
+    )
+    for path, policy in expected.items():
+        manifest_path = path / "pyproject.toml"
+        settings = document(manifest_path).get("tool", {}).get("readme_standards")
+        actual = settings.get("policy") if isinstance(settings, dict) else None
+        if actual != policy:
+            raise ValueError(
+                f"{manifest_path.as_posix()}: expected [tool.readme_standards].policy = "
+                f'"{policy}"; found {actual!r}'
+            )
+    for path in expected:
+        run(sys.executable, "-m", "readme_standards.cli", "check", "--root", path.as_posix())
+    print(f"Verified workspace and {len(expected) - 1} member README(s).")
 
 
 def index_check(members, refresh=False):
@@ -664,8 +707,7 @@ def main():
     if args.command == "index":
         index_check(discover(), args.refresh)
     elif args.command == "readmes":
-        for path in [".", *(row["path"] for row in discover() if row["path"] != ".")]:
-            run("readme-standards", "check", "--root", path)
+        check_readmes()
     elif args.command == "workspace":
         paths = list(
             dict.fromkeys(

@@ -80,7 +80,8 @@ members = ["pkgs/*/*"]
 
 [dependency-groups]
 test = ["pytest==9.2.0", "license-gate==0.1.0"]
-dev = [{include-group = "test"}, "index.toml==0.3.2", "readme-standards==0.1.6", "ssot-registry==0.3.0"]
+governance = ["index.toml==0.3.2", "readme-standards==0.2.0", "ssot-registry==0.3.0"]
+dev = [{include-group = "test"}, {include-group = "governance"}]
 """
         write(Path("pyproject.toml"), root)
         write(
@@ -115,19 +116,24 @@ order = 70
             "Fixture",
         )
 
-        def invoke(*args, check=True):
+        def invoke(*args, check=True, diagnostic=None):
+            groups = ["--only-group", "governance"] if args[0] == "readmes" else ["--all-packages"]
             result = subprocess.run(
                 [
                     "uv",
                     "run",
                     "--locked",
-                    "--all-packages",
+                    *groups,
                     "python",
                     str(SCRIPT),
                     *args,
                 ],
                 check=check,
+                text=True,
+                capture_output=diagnostic is not None,
             )
+            if diagnostic is not None:
+                self.assertIn(diagnostic, result.stderr)
             return result.returncode
 
         configure_guide(Path("."), "fixture-workspace", "tests/test_workspace.py")
@@ -137,6 +143,12 @@ order = 70
             "tests/test_public_api.py",
         )
         workspace.run("uv", "lock")
+        self.assertNotEqual(
+            invoke("readmes", check=False, diagnostic='policy = "workspace-guide-v1"'), 0
+        )
+        write(Path("pyproject.toml"), root)
+        configure_guide(Path("."), "Fixture Workspace")
+        invoke("readmes")
         invoke("index", "--refresh")
         invoke("workspace")
 
@@ -147,13 +159,32 @@ order = 70
             "qualification-core",
             "tests/test_public_api.py",
         )
-        self.assertNotEqual(invoke("readmes", check=False), 0)
+        workspace.run("uv", "lock")
+        self.assertNotEqual(
+            invoke(
+                "readmes", check=False,
+                diagnostic='pkgs/070-facade/qualification-facade/pyproject.toml: expected [tool.readme_standards].policy = "package-guide-v1"; found None',
+            ),
+            0,
+        )
         configure_guide(
             Path("pkgs/070-facade/qualification-facade"),
             "qualification-facade",
             "tests/test_public_api.py",
         )
-        workspace.run("uv", "lock")
+        member_manifest = Path("pkgs/070-facade/qualification-facade/pyproject.toml")
+        original_manifest = member_manifest.read_text(encoding="utf-8")
+        write(member_manifest, original_manifest.replace("package-guide-v1", "workspace-guide-v1"))
+        self.assertNotEqual(
+            invoke("readmes", check=False, diagnostic='policy = "package-guide-v1"; found \'workspace-guide-v1\''),
+            0,
+        )
+        write(member_manifest, original_manifest)
+        self.assertNotEqual(invoke("readmes", check=False, diagnostic="generated.stale"), 0)
+        workspace.run(
+            "uv", "run", "--locked", "--only-group", "governance",
+            "readme-standards", "render", "--root", ".", "--write",
+        )
         self.assertNotEqual(invoke("index", check=False), 0)
         invoke("index", "--refresh")
         invoke("workspace")
@@ -241,6 +272,11 @@ order = 70
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 workspace.validate_selection([member], invalid)
+
+    def test_readme_gate_rejects_an_unqualified_tool_version(self):
+        with patch.object(workspace, "version", return_value="0.1.8"):
+            with self.assertRaisesRegex(ValueError, "readme-standards==0.2.0; found 0.1.8"):
+                workspace.check_readmes()
 
     def test_publisher_reuses_verified_files_and_stops_on_conflict(self):
         members = [

@@ -11,32 +11,36 @@ from unittest.mock import patch
 from urllib.request import urlopen
 
 
-def configure_guide(path, name, test):
+def configure_guide(path, name, test=None):
     manifest = path / "pyproject.toml"
     repo = "https://github.com/cobycloud/actions"
     (path / "LICENSE").write_text("MIT License\n", encoding="utf-8")
     (path / "brands.toml").write_text(
         f'[brands.fixture]\nname="Fixture"\nhomepage="{repo}"\nlogo_url="{repo}/logo.png"\nlogo_alt="Fixture"\n'
     )
-    (path / "example.py").write_text('print("qualification")\n')
-    (path / "expected.txt").write_text("qualification\n")
     config = f"""
 [tool.readme_standards]
-policy = "package-guide-v1"
 brand = "fixture"
 brand_catalog = "brands.toml"
 repository = "{repo}"
 ref = "master"
 package_path = "{path.as_posix()}"
+license_file = "LICENSE"
+"""
+    if test is None:
+        config += f'policy = "workspace-guide-v1"\ntitle = "{name}"\n'
+    else:
+        (path / "example.py").write_text('print("qualification")\n')
+        (path / "expected.txt").write_text("qualification\n")
+        config += f"""policy = "package-guide-v1"
 layer = "qualification"
 lifecycle = "experimental"
-license_file = "LICENSE"
 [tool.readme_standards.distributions.pypi]
 name = "{name}"
 published = false
 """
-    for example in ("quick_start", "usage"):
-        config += f'\n[tool.readme_standards.examples.{example}]\nsource="example.py"\nexpected_stdout="expected.txt"\ntest="{test}"\n'
+        for example in ("quick_start", "usage"):
+            config += f'\n[tool.readme_standards.examples.{example}]\nsource="example.py"\nexpected_stdout="expected.txt"\ntest="{test}"\n'
     for status in ("readme", "tests", "certification", "governance", "evidence"):
         label = "not certified" if status == "certification" else "fixture"
         config += f'\n[tool.readme_standards.statuses.{status}]\nlabel="{label}"\nurl="{repo}"\n'
@@ -45,12 +49,11 @@ published = false
     (path / "README.md").touch()
     # Render with the same published tool the subsequent CLI checks use.
     from readme_standards.config import load_package
-    from readme_standards.policy import SECTIONS
     from readme_standards.render import repair
 
     package = load_package(path)
     content = repair("", package)
-    for section in SECTIONS:
+    for section in package.policy.sections:
         content = content.replace(
             f"<!-- AUTHOR REQUIRED: {section.title}; supply package-specific guidance. -->",
             f"The {name} consumer exercises {section.title.lower()} during distribution qualification.",
