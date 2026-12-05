@@ -2,6 +2,20 @@
 
 Call `reusable-uv-workspace-distributions.yml` with the shared Actions commit pinned. The root test group must lock the published `license-gate` package from PyPI. When License Gate itself is a workspace member, the isolated tests install its candidate wheel. Each buildable member needs package-owned tests and readme-standards configuration. All members, including members outside a release, take the workspace and installed-artifact checks.
 
+## README gate
+
+Pin `readme-standards==0.2.0` in the root `governance` group and commit `uv.lock`.
+The README gate runs with that locked group on Python 3.12. It requires
+`workspace-guide-v1` in the root manifest and `package-guide-v1` in every
+member manifest, including facades. It checks each README independently of its
+configured role after deriving the expected paths from locked uv membership.
+
+The reusable workflow runs the `uv-workspace-readmes` composite. A repository
+with custom CI can call the same composite after checkout and uv setup using
+`cobycloud/actions/actions/uv-workspace-readmes@<full-commit-sha>`.
+
+## Release qualification
+
 For a release, attach a passing JSON evidence record to the SSOT release before certification and promotion. Include exactly one `publication` object across the release's attached evidence files. Use a qualified plan's actual SHA-256 digests. The following abbreviated example illustrates selecting only the core distribution.
 
 ```json

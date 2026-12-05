@@ -1,0 +1,9 @@
+name: Check uv workspace README policies
+description: Check the root workspace guide and every locked uv member's package guide.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: >-
+        uv run --locked --only-group governance --python 3.12
+        python "$GITHUB_ACTION_PATH/../_lib/uv_distributions.py" readmes

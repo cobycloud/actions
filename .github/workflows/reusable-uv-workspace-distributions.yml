@@ -60,7 +60,7 @@ jobs:
       - if: matrix.gate == 'Index'
         run: uv run --locked python "$SHARED_DIR/actions/_lib/uv_distributions.py" index
       - if: matrix.gate == 'README'
-        run: uv run --locked python "$SHARED_DIR/actions/_lib/uv_distributions.py" readmes
+        uses: ./.cobycloud-actions/actions/uv-workspace-readmes
       - if: matrix.gate == 'Ruff'
         run: uv run --locked ruff check tests pkgs
       - if: matrix.gate == 'ty'
