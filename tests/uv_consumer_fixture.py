@@ -1,14 +1,8 @@
 """Two-member consumer qualification using the published governance tools."""
 
-import hashlib
+import sys
 import json
-from email.parser import BytesParser
-from email.policy import default
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
-from unittest.mock import patch
-from urllib.request import urlopen
 
 
 def configure_guide(path, name, test=None):
@@ -59,62 +53,6 @@ published = false
             f"The {name} consumer exercises {section.title.lower()} during distribution qualification.",
         )
     package.readme.write_text(content, encoding="utf-8")
-
-
-class Registry(BaseHTTPRequestHandler):
-    """Loopback-only upload, JSON readback and simple-index endpoints for real uv clients."""
-
-    def do_POST(self):
-        content = self.rfile.read(int(self.headers["Content-Length"]))
-        mime = BytesParser(policy=default).parsebytes(
-            b"Content-Type: "
-            + self.headers["Content-Type"].encode()
-            + b"\r\n\r\n"
-            + content
-        )
-        (file,) = [part for part in mime.iter_parts() if part.get_filename()]
-        filename = file.get_filename()
-        assert filename.startswith("qualification_core-")
-        self.server.files[filename] = file.get_payload(decode=True)
-        self.send_response(200)
-        self.end_headers()
-
-    def do_HEAD(self):
-        self.do_GET()
-
-    def do_GET(self):
-        files = self.server.files
-        if self.path.startswith("/files/") and self.path[7:] in files:
-            data = files[self.path[7:]]
-            mime = "application/octet-stream"
-        elif self.path.rstrip("/") == "/simple/qualification-core":
-            mime = "text/html"
-            data = "".join(
-                f'<a href="/files/{name}">{name}</a>\n' for name in files
-            ).encode()
-        elif self.path.startswith("/pypi/qualification-core/") and files:
-            mime = "application/json"
-            data = json.dumps(
-                {
-                    "urls": [
-                        {
-                            "filename": name,
-                            "digests": {"sha256": hashlib.sha256(raw).hexdigest()},
-                            "yanked": False,
-                        }
-                        for name, raw in files.items()
-                    ]
-                }
-            ).encode()
-        else:
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(data)
 
 
 def qualify_publication(workspace, invoke, bundle, members, tasks):
@@ -267,41 +205,10 @@ def qualify_publication(workspace, invoke, bundle, members, tasks):
     invoke("release-check", str(bundle), release)
     source = json.loads((bundle / "plan.json").read_text())["source"]
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Registry) as server:
-        server.files = {}
-        endpoint = f"http://127.0.0.1:{server.server_port}"
-        thread = Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-
-        # Only substitute transport endpoints and loopback credentials. Exercise real
-        # uv publish, HTTP receipt hashes, and the clean registry-only wheel install.
-        def local_run(*args, **kwargs):
-            args = [
-                arg.replace("https://test.pypi.org/", endpoint + "/") for arg in args
-            ]
-            if args[:2] == ["uv", "publish"]:
-                args[args.index("--trusted-publishing") + 1] = "never"
-                args.extend(["--username", "fixture", "--password", "fixture"])
-            return run(*args, **kwargs)
-
-        def local_open(url, **kwargs):
-            return urlopen(
-                url.replace("https://test.pypi.org/", endpoint + "/"), **kwargs
-            )
-
-        try:
-            with (
-                patch.object(workspace, "run", side_effect=local_run),
-                patch.object(workspace, "urlopen", side_effect=local_open),
-            ):
-                workspace.deliver(bundle, source, "test.pypi.org", "3.12")
-        finally:
-            server.shutdown()
-            thread.join()
-        assert set(server.files) == set(target["files"])
-        receipt = json.loads((bundle / "delivery.json").read_text())
-        assert [row["name"] for row in receipt["members"]] == [target["name"]]
-        print(
-            "Qualified two workspace members; registry received only",
-            sorted(server.files),
-        )
+    run(
+        sys.executable,
+        str(Path(workspace.__file__).with_name("uv_rehearsal.py")),
+        "deliver",
+        str(bundle),
+        source,
+    )

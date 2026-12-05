@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/*uv-workspace-distributions.yml
+      - actions/_lib/uv_rehearsal.py
+      - .github/workflows/reusable-uv-scoped-release.yml
       - actions/_lib/uv_distributions.py
       - actions/uv-workspace-pypi-publish/**
       - actions/uv-workspace-readmes/**

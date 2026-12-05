@@ -117,7 +117,11 @@ order = 70
         )
 
         def invoke(*args, check=True, diagnostic=None):
-            groups = ["--only-group", "governance"] if args[0] == "readmes" else ["--all-packages"]
+            groups = (
+                ["--only-group", "governance"]
+                if args[0] == "readmes"
+                else ["--all-packages"]
+            )
             result = subprocess.run(
                 [
                     "uv",
@@ -144,7 +148,8 @@ order = 70
         )
         workspace.run("uv", "lock")
         self.assertNotEqual(
-            invoke("readmes", check=False, diagnostic='policy = "workspace-guide-v1"'), 0
+            invoke("readmes", check=False, diagnostic='policy = "workspace-guide-v1"'),
+            0,
         )
         write(Path("pyproject.toml"), root)
         configure_guide(Path("."), "Fixture Workspace")
@@ -162,7 +167,8 @@ order = 70
         workspace.run("uv", "lock")
         self.assertNotEqual(
             invoke(
-                "readmes", check=False,
+                "readmes",
+                check=False,
                 diagnostic='pkgs/070-facade/qualification-facade/pyproject.toml: expected [tool.readme_standards].policy = "package-guide-v1"; found None',
             ),
             0,
@@ -174,16 +180,33 @@ order = 70
         )
         member_manifest = Path("pkgs/070-facade/qualification-facade/pyproject.toml")
         original_manifest = member_manifest.read_text(encoding="utf-8")
-        write(member_manifest, original_manifest.replace("package-guide-v1", "workspace-guide-v1"))
+        write(
+            member_manifest,
+            original_manifest.replace("package-guide-v1", "workspace-guide-v1"),
+        )
         self.assertNotEqual(
-            invoke("readmes", check=False, diagnostic='policy = "package-guide-v1"; found \'workspace-guide-v1\''),
+            invoke(
+                "readmes",
+                check=False,
+                diagnostic="policy = \"package-guide-v1\"; found 'workspace-guide-v1'",
+            ),
             0,
         )
         write(member_manifest, original_manifest)
-        self.assertNotEqual(invoke("readmes", check=False, diagnostic="generated.stale"), 0)
+        self.assertNotEqual(
+            invoke("readmes", check=False, diagnostic="generated.stale"), 0
+        )
         workspace.run(
-            "uv", "run", "--locked", "--only-group", "governance",
-            "readme-standards", "render", "--root", ".", "--write",
+            "uv",
+            "run",
+            "--locked",
+            "--only-group",
+            "governance",
+            "readme-standards",
+            "render",
+            "--root",
+            ".",
+            "--write",
         )
         self.assertNotEqual(invoke("index", check=False), 0)
         invoke("index", "--refresh")
@@ -226,6 +249,13 @@ order = 70
         )
         self.assertEqual(members[1]["dependencies"], ["qualification-core"])
         invoke("isolated", str(bundle), "--python", "3.12")
+        report_path = bundle / "artifact-tests.json"
+        report = json.loads(report_path.read_text())
+        workspace.verify_coverage(bundle, bundle, report["source"])
+        del report["passed"]["qualification-facade"]
+        workspace.write_json(report_path, report)
+        with self.assertRaisesRegex(ValueError, "qualification-facade"):
+            workspace.verify_coverage(bundle, bundle, report["source"])
 
         # Verify that a source guide which diverges from the built wheel fails.
         guide = Path(members[0]["path"]) / "README.md"
@@ -275,7 +305,9 @@ order = 70
 
     def test_readme_gate_rejects_an_unqualified_tool_version(self):
         with patch.object(workspace, "version", return_value="0.1.8"):
-            with self.assertRaisesRegex(ValueError, "readme-standards==0.2.0; found 0.1.8"):
+            with self.assertRaisesRegex(
+                ValueError, "readme-standards==0.2.0; found 0.1.8"
+            ):
                 workspace.check_readmes()
 
     def test_publisher_reuses_verified_files_and_stops_on_conflict(self):

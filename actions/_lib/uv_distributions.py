@@ -120,9 +120,7 @@ def check_readmes():
     }
     expected = {Path("."): "workspace-guide-v1"}
     expected.update(
-        (path, "package-guide-v1")
-        for path in sorted(member_paths)
-        if path != Path(".")
+        (path, "package-guide-v1") for path in sorted(member_paths) if path != Path(".")
     )
     for path, policy in expected.items():
         manifest_path = path / "pyproject.toml"
@@ -134,7 +132,14 @@ def check_readmes():
                 f'"{policy}"; found {actual!r}'
             )
     for path in expected:
-        run(sys.executable, "-m", "readme_standards.cli", "check", "--root", path.as_posix())
+        run(
+            sys.executable,
+            "-m",
+            "readme_standards.cli",
+            "check",
+            "--root",
+            path.as_posix(),
+        )
     print(f"Verified workspace and {len(expected) - 1} member README(s).")
 
 
@@ -349,7 +354,7 @@ def isolated(bundle, python_version, license_plugin):
     )
     if license_plugin != "license-gate":
         raise ValueError("The installed-artifact gate requires license-gate")
-    tested = 0
+    tested = {}
     with TemporaryDirectory(prefix="uv-distributions-") as directory:
         temporary = Path(directory).resolve()
         if temporary.is_relative_to(root):
@@ -464,9 +469,34 @@ def isolated(bundle, python_version, license_plugin):
                     raise ValueError(
                         f"{member['name']}: expected exactly one passing license audit"
                     )
-            tested += 1
+            tested[member["name"]] = member["files"]
     if not tested:
         raise ValueError(f"No members tested on Python {python_version}")
+    write_json(
+        bundle / "artifact-tests.json",
+        {
+            "source": run("git", "rev-parse", "HEAD", capture=True).strip(),
+            "python": str(version),
+            "passed": tested,
+        },
+    )
+
+
+def verify_coverage(bundle, reports, source):
+    members = load_bundle(bundle, source)
+    expected = {row["name"]: row["files"] for row in members}
+    covered = set()
+    for path in reports.rglob("artifact-tests.json"):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if report["source"] != source:
+            raise ValueError("Stale artifact test report")
+        for name, files in report["passed"].items():
+            if name not in expected or files != expected[name]:
+                raise ValueError(f"Incomplete or different tested artifacts: {name}")
+            covered.add(name)
+    if missing := expected.keys() - covered:
+        raise ValueError(f"No passing wheel and sdist pair for {sorted(missing)}")
+    print("Verified passing wheel and sdist pairs:", sorted(covered))
 
 
 def registry_files(registry, member):
@@ -682,6 +712,10 @@ def verify_release(bundle, release_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    coverage = commands.add_parser("coverage")
+    coverage.add_argument("bundle", type=Path)
+    coverage.add_argument("reports", type=Path)
+    coverage.add_argument("source")
     commands.add_parser("workspace")
     commands.add_parser("readmes")
     index = commands.add_parser("index")
@@ -704,7 +738,9 @@ def main():
     release.add_argument("bundle", type=Path)
     release.add_argument("release_id")
     args = parser.parse_args()
-    if args.command == "index":
+    if args.command == "coverage":
+        verify_coverage(args.bundle, args.reports, args.source)
+    elif args.command == "index":
         index_check(discover(), args.refresh)
     elif args.command == "readmes":
         check_readmes()

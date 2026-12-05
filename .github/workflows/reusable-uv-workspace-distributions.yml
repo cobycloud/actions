@@ -169,6 +169,12 @@ jobs:
           uv run --locked python "$SHARED_DIR/actions/_lib/uv_distributions.py" isolated "$RUNNER_TEMP/uv-distributions" \
             --python "$CELL_PYTHON" --license-plugin "$LICENSE_PLUGIN"
 
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: artifact-tests-${{ matrix.python }}
+          path: ${{ runner.temp }}/uv-distributions/artifact-tests.json
+          if-no-files-found: error
+
   required:
     name: Required uv workspace checks
     if: always()
@@ -184,3 +190,25 @@ jobs:
           for result in "$POLICY" "$WORKSPACE" "$BUILD" "$ISOLATION"; do
             test "$result" = success || exit 1
           done
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: ${{ env.SHARED_DIR }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: uv-distributions
+          path: ${{ runner.temp }}/bundle
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: artifact-tests-*
+          path: ${{ runner.temp }}/reports
+      - run: uv run --no-project --with packaging==26.4 python "$SHARED_DIR/actions/_lib/uv_distributions.py" coverage "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/reports" "$GITHUB_SHA"
