@@ -84,3 +84,10 @@ def test_vm104_workflow_collects_container_diagnostics_on_failure() -> None:
     assert "Collect container diagnostics" in text
     assert 'docker inspect "$container"' in text
     assert 'docker logs --tail 300 "$container"' in text
+
+
+def test_vm104_workflow_plan_only_skips_the_entire_apply_job() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "plan-only: {type: boolean, required: false, default: false}" in text
+    assert re.search(r"(?m)^  apply:\n    if: \$\{\{ !inputs\.plan-only \}\}\n    needs: plan$", text)
