@@ -1,0 +1,74 @@
+name: Qualify scoped uv release
+on:
+  workflow_call:
+    inputs:
+      actions-revision:
+        type: string
+        required: true
+      release-id:
+        type: string
+      rehearsal:
+        type: boolean
+        default: true
+    outputs:
+      projects:
+        value: ${{ jobs.qualify.outputs.projects }}
+      approval-sha:
+        value: ${{ jobs.qualify.outputs.approval-sha }}
+permissions:
+  contents: read
+env:
+  SHARED_DIR: .cobycloud-actions
+  UV_PYTHON: "3.12"
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      projects: ${{ steps.scope.outputs.projects }}
+      approval-sha: ${{ steps.scope.outputs.hash }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: ${{ env.SHARED_DIR }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - name: Qualify every installed wheel and sdist
+        run: |
+          helper="$SHARED_DIR/actions/_lib/uv_distributions.py"
+          bundle="$RUNNER_TEMP/scoped-release"
+          uv run --locked --all-packages python "$helper" index
+          uv run --locked --all-packages python "$helper" readmes
+          uv run --locked --all-packages python "$helper" build "$bundle"
+          uv run --locked --all-packages python "$helper" isolated "$bundle" --python 3.12
+          uv run --locked --all-packages python "$helper" coverage "$bundle" "$bundle" "$GITHUB_SHA"
+      - name: Verify promoted publication scope
+        id: scope
+        env:
+          REHEARSAL: ${{ inputs.rehearsal }}
+          RELEASE_ID: ${{ inputs.release-id }}
+        run: |
+          bundle="$RUNNER_TEMP/scoped-release"
+          if [[ "$REHEARSAL" == true ]]; then
+            test -z "$RELEASE_ID"
+            uv run --locked --all-packages python "$SHARED_DIR/actions/_lib/uv_rehearsal.py" promote "$bundle"
+          else
+            test -n "$RELEASE_ID"
+            uv run --locked --all-packages python "$SHARED_DIR/actions/_lib/uv_distributions.py" release-check "$bundle" "$RELEASE_ID"
+          fi
+          projects=$(jq -c --slurpfile approval "$bundle/publication.json" '[.members[].name | select(. as $name | any($approval[0].distributions[]; .name == $name))]' "$bundle/plan.json")
+          echo "projects=$projects" >> "$GITHUB_OUTPUT"
+          echo "hash=$(sha256sum "$bundle/publication.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: scoped-release
+          path: ${{ runner.temp }}/scoped-release
+          if-no-files-found: error
