@@ -1,0 +1,15 @@
+name: Pull pinned GHCR images
+description: Pull immutable GHCR image references using the calling workflow's token.
+inputs:
+  images:
+    description: JSON array of ghcr.io image references with sha256 digests.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Pull pinned images
+      shell: bash
+      env:
+        GHCR_PULL_IMAGES: ${{ inputs.images }}
+        GHCR_PULL_TOKEN: ${{ github.token }}
+      run: python3 "$GITHUB_ACTION_PATH/pull.py"

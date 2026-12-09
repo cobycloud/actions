@@ -10,7 +10,7 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/reusable-ghc
 
 
 class ReleaseTags(unittest.TestCase):
-    def classify(self, tag, pattern=None):
+    def classify(self, tag, pattern=None, **overrides):
         workflow = WORKFLOW.read_text()
         block = workflow.split("      - name: Validate release tag\n", 1)[1]
         script = block.split("        run: |\n", 1)[1].split("\n      - uses:", 1)[0]
@@ -20,6 +20,7 @@ class ReleaseTags(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "outputs"
             env = dict(os.environ, RELEASE_TAG=tag, TAG_REGEX=pattern or default, GITHUB_OUTPUT=output.as_posix())
+            env.update(overrides)
             result = subprocess.run([bash, "-c", script], env=env, capture_output=True, text=True)
             return result.returncode, output.read_text() if output.exists() else ""
 
@@ -45,6 +46,27 @@ class ReleaseTags(unittest.TestCase):
     def test_custom_validation_cannot_enable_stable_aliases(self):
         self.assertEqual(self.classify("v1.2.3.dev1", ".*")[1], "version=1.2.3.dev1\nstable=false\n")
         self.assertNotEqual(self.classify("v1.2.3/unsafe", ".*")[0], 0)
+
+    def test_revision_requires_exact_manual_default_branch_sha(self):
+        revision = "a" * 40
+        valid = {
+            "REQUESTED_REVISION": revision,
+            "GITHUB_SHA": revision,
+            "EVENT_NAME": "workflow_dispatch",
+            "DEFAULT_BRANCH": "master",
+            "GITHUB_REF": "refs/heads/master",
+        }
+        self.assertEqual(
+            self.classify("master", **valid),
+            (0, f"version=revision-{revision}\nstable=false\n"),
+        )
+        for key, wrong in [
+            ("GITHUB_SHA", "b" * 40),
+            ("GITHUB_REF", "refs/heads/topic"),
+            ("EVENT_NAME", "push"),
+        ]:
+            with self.subTest(key=key):
+                self.assertNotEqual(self.classify("master", **(valid | {key: wrong}))[0], 0)
 
     def test_metadata_disables_implicit_latest(self):
         workflow = WORKFLOW.read_text()

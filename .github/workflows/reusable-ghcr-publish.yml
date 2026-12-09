@@ -51,6 +51,11 @@ on:
         type: string
         required: false
         default: ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+|-[0-9A-Za-z.-]+)?$
+      revision:
+        description: Exact default-branch SHA for manual revision-only publication.
+        type: string
+        required: false
+        default: ""
       package-api-path:
         description: Optional gh api path used to verify caller access to an existing package.
         type: string
@@ -112,8 +117,21 @@ jobs:
         env:
           TAG_REGEX: ${{ inputs.tag-regex }}
           RELEASE_TAG: ${{ github.ref_name }}
+          REQUESTED_REVISION: ${{ inputs.revision }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          if [[ -n "${REQUESTED_REVISION:-}" ]]; then
+            if [[ ! "$REQUESTED_REVISION" =~ ^[a-f0-9]{40}$ || "$REQUESTED_REVISION" != "$GITHUB_SHA" ||
+                  "$EVENT_NAME" != workflow_dispatch || -z "$DEFAULT_BRANCH" ||
+                  "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+              echo "Revision publication requires the exact manually dispatched default-branch commit." >&2
+              exit 1
+            fi
+            printf 'version=revision-%s\nstable=false\n' "$REQUESTED_REVISION" >> "$GITHUB_OUTPUT"
+            exit
+          fi
           if [[ ! "$RELEASE_TAG" =~ $TAG_REGEX ]]; then
             echo "Unsupported release tag: $RELEASE_TAG" >&2
             exit 1

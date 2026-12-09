@@ -6,7 +6,7 @@ Publishes a release-tagged, multi-platform OCI image to GHCR with normalized Sem
 
 ## Caller contract
 
-The caller must run its repository-specific tests and vulnerability gates before invoking this workflow. Invoke it only from a protected `vMAJOR.MINOR.PATCH` or prerelease tag.
+The caller must run its repository-specific tests and vulnerability gates before invoking this workflow. Publish from a protected `vMAJOR.MINOR.PATCH` or prerelease tag, or dispatch from the default branch with the reviewed commit SHA in `revision`. Revision publication sets only the `revision-<sha>` tag and keeps the release aliases unchanged.
 
 ```yaml
 permissions:
@@ -52,6 +52,7 @@ jobs:
 | `build-args` | empty | Newline-separated build arguments. |
 | `tag-regex` | strict SemVer release tag | Allowed release-tag expression. |
 | `package-api-path` | empty | Optional GitHub API path for package access preflight. |
+| `revision` | empty | Exact default-branch commit for manual revision-only publication. |
 
 The workflow intentionally contains no package deletion or pruning behavior.
 
