@@ -241,6 +241,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ inputs.image }}
           DIGEST: ${{ steps.push.outputs.digest }}
+          PACKAGE_OWNER_TYPE: ${{ github.event.repository.owner.type }}
         shell: python
         run: |
           import json, os, subprocess, tempfile
@@ -248,15 +249,20 @@ jobs:
           owner, package = image.removeprefix('ghcr.io/').split('/', 1)
           from urllib.parse import quote
           from urllib.request import Request, urlopen
-          path = f'/orgs/{owner}/packages/container/{quote(package, safe="")}'
-          request = Request(os.environ['GITHUB_API_URL'] + path, headers={
-              'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
-              'Accept': 'application/vnd.github+json',
-          })
-          with urlopen(request, timeout=20) as response:
-              metadata = json.load(response)
-          if metadata['visibility'] != 'private':
-              raise SystemExit('Expected a private GHCR package; refusing to continue')
+          personal = (
+              os.environ.get('PACKAGE_OWNER_TYPE') == 'User'
+              and owner.casefold() == os.environ.get('GITHUB_REPOSITORY_OWNER', '').casefold()
+          )
+          if not personal:
+              path = f'/orgs/{owner}/packages/container/{quote(package, safe="")}'
+              request = Request(os.environ['GITHUB_API_URL'] + path, headers={
+                  'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                  'Accept': 'application/vnd.github+json',
+              })
+              with urlopen(request, timeout=20) as response:
+                  metadata = json.load(response)
+              if metadata['visibility'] != 'private':
+                  raise SystemExit('Expected a private GHCR package; refusing to continue')
           reference = image + '@' + os.environ['DIGEST']
           with tempfile.TemporaryDirectory() as directory:
               result = subprocess.run(

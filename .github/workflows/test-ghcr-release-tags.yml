@@ -7,6 +7,7 @@ on:
       - .github/workflows/test-ghcr-release-tags.yml
       - tests/test_ghcr_release_tags.py
       - tests/test_ghcr_pull.py
+      - tests/test_ghcr_private.py
       - actions/ghcr-pull/**
   pull_request:
     paths:
@@ -14,6 +15,7 @@ on:
       - .github/workflows/test-ghcr-release-tags.yml
       - tests/test_ghcr_release_tags.py
       - tests/test_ghcr_pull.py
+      - tests/test_ghcr_private.py
       - actions/ghcr-pull/**
 
 permissions:
@@ -28,3 +30,5 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_ghcr_release_tags.py -v
       - name: Test pinned pulls and isolated registry credentials
         run: python3 -m unittest discover -s tests -p test_ghcr_pull.py -v
+      - name: Test private package visibility verification
+        run: python3 -m unittest discover -s tests -p test_ghcr_private.py -v
