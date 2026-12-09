@@ -1,4 +1,4 @@
-name: Test GHCR release tags
+name: Test GHCR release and pull
 
 on:
   push:
@@ -6,11 +6,15 @@ on:
       - .github/workflows/reusable-ghcr-publish.yml
       - .github/workflows/test-ghcr-release-tags.yml
       - tests/test_ghcr_release_tags.py
+      - tests/test_ghcr_pull.py
+      - actions/ghcr-pull/**
   pull_request:
     paths:
       - .github/workflows/reusable-ghcr-publish.yml
       - .github/workflows/test-ghcr-release-tags.yml
       - tests/test_ghcr_release_tags.py
+      - tests/test_ghcr_pull.py
+      - actions/ghcr-pull/**
 
 permissions:
   contents: read
@@ -22,3 +26,5 @@ jobs:
       - uses: actions/checkout@v5
       - name: Test release tag classification and alias policy
         run: python3 -m unittest discover -s tests -p test_ghcr_release_tags.py -v
+      - name: Test pinned pulls and isolated registry credentials
+        run: python3 -m unittest discover -s tests -p test_ghcr_pull.py -v
