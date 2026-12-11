@@ -1,0 +1,43 @@
+name: Reusable repository tests
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Repository tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - if: ${{ hashFiles('.node-version') != '' }}
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+
+      - name: Stage test dependencies
+        if: ${{ hashFiles('ci/stage') != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/stage
+
+      - name: Run repository tests
+        uses: cobycloud/actions/actions/python-uv@ead3d95a0e3bf06391e62ba70947e84a5f01bdaf
+        with:
+          python-version: ''
+          working-directory: .
+          uv-cache: 'false'
+          install-command: bash ci/install
+          run-command: bash ci/test
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-results
+          path: dist/
+          if-no-files-found: error
