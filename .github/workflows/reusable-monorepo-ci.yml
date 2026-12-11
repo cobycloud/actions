@@ -1,0 +1,185 @@
+name: Monorepo CI
+
+on:
+  workflow_call:
+    inputs:
+      actions-revision:
+        description: Full CobyCloud Actions commit SHA matching the caller pin.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: '3.12'
+  HELPER: .cobycloud-actions/actions/_lib/monorepo_governance.py
+
+jobs:
+  policy:
+    name: Repository conformance and package index
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      pypi: ${{ steps.layout.outputs.pypi }}
+      npm: ${{ steps.layout.outputs.npm }}
+      cargo: ${{ steps.layout.outputs.cargo }}
+    steps:
+      - name: Require an immutable catalog reference
+        env:
+          CATALOG_REF: ${{ inputs.actions-revision }}
+        run: '[[ "$CATALOG_REF" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: .cobycloud-actions
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - name: Validate repository layout
+        id: layout
+        run: python3 "$HELPER" layout "$RUNNER_TEMP/governance"
+      - name: Verify resolved workspace and package index
+        run: |
+          uv lock --check
+          uv run --locked --all-packages python "$HELPER" index "$RUNNER_TEMP/governance"
+      - name: Check workspace and member READMEs
+        run: uv run --locked --all-packages python .cobycloud-actions/actions/_lib/uv_distributions.py readmes
+      - name: Check Python style and types
+        run: |
+          uv run --locked --all-packages ruff check tests pkgs
+          uv run --locked --all-packages ty check tests pkgs
+      - if: steps.layout.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: monorepo-layout
+          path: ${{ runner.temp }}/governance
+          if-no-files-found: error
+
+  workspace:
+    name: Native workspace and isolated artifacts
+    needs: policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Require an immutable catalog reference
+        env:
+          CATALOG_REF: ${{ inputs.actions-revision }}
+        run: '[[ "$CATALOG_REF" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: .cobycloud-actions
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - if: needs.policy.outputs.npm == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Install the pinned pnpm workspace
+        if: needs.policy.outputs.npm == 'true'
+        run: |
+          package_manager=$(jq -er .packageManager package.json)
+          [[ "$package_manager" =~ ^pnpm@[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm install -g --ignore-scripts "$package_manager"
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Run the native Python suite
+        run: uv run --locked --all-packages pytest --import-mode=importlib
+      - name: Test the installed Python wheel and sdist
+        if: needs.policy.outputs.pypi == 'true'
+        run: |
+          helper=.cobycloud-actions/actions/_lib/uv_distributions.py
+          bundle="$RUNNER_TEMP/monorepo-python-artifacts"
+          uv run --locked --all-packages python "$helper" build "$bundle"
+          uv run --locked --all-packages python "$helper" isolated "$bundle" --python "$UV_PYTHON"
+          uv run --locked --all-packages python "$helper" coverage "$bundle" "$bundle" "$GITHUB_SHA"
+      - if: always() && needs.policy.outputs.pypi == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: monorepo-python-artifacts
+          path: ${{ runner.temp }}/monorepo-python-artifacts
+          if-no-files-found: error
+      - name: Run pnpm tests and verify packed packages
+        if: needs.policy.outputs.npm == 'true'
+        run: |
+          pnpm test
+          python3 "$HELPER" npm-artifacts "$RUNNER_TEMP/native"
+      - name: Test Cargo workspace and verify packaged crates
+        if: needs.policy.outputs.cargo == 'true'
+        run: |
+          cargo test --workspace --locked
+          python3 "$HELPER" cargo-artifacts "$RUNNER_TEMP/native"
+
+  ssot:
+    name: SSOT ${{ matrix.gate }}
+    needs: policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [validate, linked]
+    steps:
+      - name: Require an immutable catalog reference
+        env:
+          CATALOG_REF: ${{ inputs.actions-revision }}
+        run: '[[ "$CATALOG_REF" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: .cobycloud-actions
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - if: needs.policy.outputs.npm == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Install the pinned pnpm workspace
+        if: needs.policy.outputs.npm == 'true'
+        run: |
+          package_manager=$(jq -er .packageManager package.json)
+          [[ "$package_manager" =~ ^pnpm@[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm install -g --ignore-scripts "$package_manager"
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check the SSOT registry
+        env:
+          SSOT_GATE: ${{ matrix.gate }}
+        run: python3 "$HELPER" "$SSOT_GATE" "$RUNNER_TEMP/ssot"
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: monorepo-ssot-${{ matrix.gate }}
+          path: ${{ runner.temp }}/ssot
+          if-no-files-found: error
+
+  required:
+    name: Monorepo CI
+    if: always()
+    needs: [policy, workspace, ssot]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every gate to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'length == 3 and all(.[]; .result == "success")' <<< "$RESULTS"

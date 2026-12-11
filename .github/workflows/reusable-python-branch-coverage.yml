@@ -1,0 +1,54 @@
+name: Python branch coverage
+
+on:
+  workflow_call:
+    inputs:
+      actions-revision:
+        description: Full CobyCloud Actions commit SHA matching the caller pin.
+        type: string
+        required: true
+      minimum:
+        description: Total coverage threshold with branch measurement enabled. Zero reports only.
+        type: number
+        default: 0
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: '3.12'
+  HELPER: .cobycloud-actions/actions/_lib/monorepo_governance.py
+
+jobs:
+  coverage:
+    name: Python branch coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require an immutable catalog reference
+        env:
+          CATALOG_REF: ${{ inputs.actions-revision }}
+        run: '[[ "$CATALOG_REF" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: .cobycloud-actions
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - name: Run pytest with branch coverage
+        env:
+          COVERAGE_MINIMUM: ${{ inputs.minimum }}
+        run: python3 "$HELPER" coverage "$RUNNER_TEMP/branch-coverage"
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: python-branch-coverage-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/branch-coverage
+          if-no-files-found: error

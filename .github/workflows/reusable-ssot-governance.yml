@@ -1,0 +1,80 @@
+name: SSOT governance
+
+on:
+  workflow_call:
+    inputs:
+      actions-revision:
+        description: Full CobyCloud Actions commit SHA matching the caller pin.
+        type: string
+        required: true
+      boundary-id:
+        description: Optional boundary to freeze in a patch for review.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: '3.12'
+  HELPER: .cobycloud-actions/actions/_lib/monorepo_governance.py
+
+jobs:
+  preview:
+    name: Validate SSOT and preview convergence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require dispatch from a protected branch
+        env:
+          DISPATCH_EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          test "$DISPATCH_EVENT" = workflow_dispatch
+          test "$REF_TYPE" = branch
+          test "$REF_PROTECTED" = true
+      - name: Require an immutable catalog reference
+        env:
+          CATALOG_REF: ${{ inputs.actions-revision }}
+        run: '[[ "$CATALOG_REF" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: .cobycloud-actions
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - name: Validate every registered workspace registry
+        run: python3 "$HELPER" validate "$RUNNER_TEMP/ssot-governance"
+      - name: Preview registry status convergence
+        run: python3 "$HELPER" preview "$RUNNER_TEMP/ssot-governance"
+      - name: Preview workspace catalog synchronization
+        if: hashFiles('.ssot/workspace.json') != ''
+        run: uv run --locked ssot --all-registries docs sync --dry-run > "$RUNNER_TEMP/ssot-governance/catalog.json"
+      - name: Check that the registry is unchanged
+        if: always()
+        run: test -z "$(git status --porcelain -- .ssot)"
+      - name: Produce a frozen-boundary review patch
+        if: inputs.boundary-id != ''
+        env:
+          BOUNDARY_ID: ${{ inputs.boundary-id }}
+        run: |
+          [[ "$BOUNDARY_ID" =~ ^[a-z][a-z0-9-]*:[a-z0-9][a-z0-9._-]*$ ]]
+          uv run --locked ssot boundary freeze . --boundary-id "$BOUNDARY_ID"
+          uv run --locked ssot validate .
+          git add -N -- .ssot
+          git diff --binary -- .ssot > "$RUNNER_TEMP/ssot-governance/boundary-freeze.patch"
+          test -s "$RUNNER_TEMP/ssot-governance/boundary-freeze.patch"
+      - if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ssot-governance-preview
+          path: ${{ runner.temp }}/ssot-governance
+          if-no-files-found: error

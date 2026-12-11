@@ -14,6 +14,7 @@ This repository provides reusable GitHub Actions and reusable workflows for comm
 
 | Document | Purpose |
 | --- | --- |
+| [Monorepo governance workflows](docs/monorepo-governance-workflows.md) | Adopting the shared CI, SSOT, coverage, and scoped Python release entry points. |
 | [`docs/reusable-component-map.md`](docs/reusable-component-map.md) | Component map from deduped workflow analysis to reusable action/workflow surfaces. |
 | [`docs/missing-reusable-workflow-families.md`](docs/missing-reusable-workflow-families.md) | Expanded gap analysis for reusable workflow families not covered by the initial catalog. |
 | [`docs/actions/setup-node-project.md`](docs/actions/setup-node-project.md) | Setup Node, install dependencies, and optionally run build/test commands. |

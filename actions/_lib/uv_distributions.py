@@ -515,7 +515,7 @@ def registry_files(registry, member):
     }
 
 
-def deliver(bundle, source, registry, python_version, project=None):
+def deliver(bundle, source, registry, python_version, project=None, phase="complete"):
     from time import sleep
 
     members = load_bundle(bundle, source)
@@ -560,6 +560,10 @@ def deliver(bundle, source, registry, python_version, project=None):
             for filename in member["files"]
             if filename not in remote
         ]
+        if pending and phase == "verify":
+            raise ValueError(
+                f"Registry does not yet contain the approved files for {member['name']}"
+            )
         if pending:
             run(
                 "uv",
@@ -585,6 +589,8 @@ def deliver(bundle, source, registry, python_version, project=None):
                 sleep(5)
         else:
             raise ValueError(f"Registry readback differs for {member['name']}")
+        if phase == "upload":
+            continue
         with TemporaryDirectory(prefix="uv-registry-install-") as directory:
             cwd = Path(directory)
             venv = cwd / "venv"
@@ -733,6 +739,9 @@ def main():
         "--license-plugin", default="license-gate"
     )
     commands.choices["publish"].add_argument("--project")
+    commands.choices["publish"].add_argument(
+        "--phase", choices=["complete", "upload", "verify"], default="complete"
+    )
     commands.choices["publish"].add_argument("--source", required=True)
     commands.choices["publish"].add_argument(
         "--registry", choices=["pypi.org", "test.pypi.org"], default="pypi.org"
@@ -766,7 +775,12 @@ def main():
         verify_release(args.bundle.resolve(), args.release_id)
     else:
         deliver(
-            args.bundle.resolve(), args.source, args.registry, args.python, args.project
+            args.bundle.resolve(),
+            args.source,
+            args.registry,
+            args.python,
+            args.project,
+            phase=args.phase,
         )
 
 
