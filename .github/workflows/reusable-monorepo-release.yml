@@ -1,0 +1,201 @@
+name: Monorepo release
+
+on:
+  workflow_call:
+    inputs:
+      actions-revision:
+        description: Full CobyCloud Actions commit SHA matching the caller pin.
+        type: string
+        required: true
+      release-id:
+        type: string
+        required: true
+      publish-pypi:
+        type: boolean
+        default: false
+      publisher-environment:
+        description: Protected GitHub environment configured for the approved PyPI projects.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monorepo-release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  authorization:
+    name: Verify trusted release dispatch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require dispatch from a protected branch
+        env:
+          DISPATCH_EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          test "$DISPATCH_EVENT" = workflow_dispatch
+          test "$REF_TYPE" = branch
+          test "$REF_PROTECTED" = true
+      - name: Require a release ID
+        env:
+          RELEASE_ID: ${{ inputs.release-id }}
+          CATALOG_REF: ${{ inputs.actions-revision }}
+          PUBLISH: ${{ inputs.publish-pypi }}
+          PUBLISHER_ENVIRONMENT: ${{ inputs.publisher-environment }}
+        run: |
+          [[ "$RELEASE_ID" =~ ^rel:[a-z0-9][a-z0-9._-]*$ ]]
+          [[ "$CATALOG_REF" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$PUBLISH" == true ]]; then
+            [[ "$PUBLISHER_ENVIRONMENT" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$ ]]
+          fi
+
+  ci:
+    name: Validate the release candidate
+    needs: authorization
+    uses: ./.github/workflows/reusable-monorepo-ci.yml
+    with:
+      actions-revision: ${{ inputs.actions-revision }}
+
+  qualify:
+    name: Qualify the scoped PyPI release
+    needs: ci
+    uses: ./.github/workflows/reusable-uv-scoped-release.yml
+    with:
+      actions-revision: ${{ inputs.actions-revision }}
+      release-id: ${{ inputs.release-id }}
+      rehearsal: false
+
+  closure-preflight:
+    name: Rehearse the SSOT closure without publisher credentials
+    needs: qualify
+    if: inputs.publish-pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - name: Verify the promoted source can produce a closure patch
+        env:
+          RELEASE_ID: ${{ inputs.release-id }}
+        run: |
+          jq -e --arg id "$RELEASE_ID" '.releases[] | select(.id == $id and .status == "promoted")
+            | ((.workspace_components // []) | length == 0)
+              and ((.delivery_requirements // []) | length == 0)' .ssot/registry.json
+          uv run --locked ssot release publish . --release-id "$RELEASE_ID"
+          uv run --locked ssot validate .
+
+  publish:
+    name: Publish the approved PyPI artifacts
+    needs: [qualify, closure-preflight]
+    if: inputs.publish-pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ inputs.publisher-environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: scoped-release
+          path: ${{ runner.temp }}/scoped-release
+      - name: Upload the qualified bytes in dependency order
+        env:
+          APPROVAL_SHA: ${{ needs.qualify.outputs.approval-sha }}
+        run: |
+          bundle="$RUNNER_TEMP/scoped-release"
+          test "$(sha256sum "$bundle/publication.json" | cut -d' ' -f1)" = "$APPROVAL_SHA"
+          registry=$(jq -er .registry "$bundle/publication.json")
+          uv run --no-project --python 3.12 --with packaging==26.4 python actions/_lib/uv_distributions.py \
+            publish "$bundle" --source "$GITHUB_SHA" --registry "$registry" --python 3.12 --phase upload
+
+  verify:
+    name: Verify registry readback and clean installs
+    needs: [qualify, publish]
+    if: inputs.publish-pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: scoped-release
+          path: ${{ runner.temp }}/scoped-release
+      - name: Install the exact published registry versions without publisher credentials
+        env:
+          APPROVAL_SHA: ${{ needs.qualify.outputs.approval-sha }}
+        run: |
+          bundle="$RUNNER_TEMP/scoped-release"
+          test "$(sha256sum "$bundle/publication.json" | cut -d' ' -f1)" = "$APPROVAL_SHA"
+          registry=$(jq -er .registry "$bundle/publication.json")
+          uv run --no-project --python 3.12 --with packaging==26.4 python actions/_lib/uv_distributions.py \
+            publish "$bundle" --source "$GITHUB_SHA" --registry "$registry" --python 3.12 --phase verify
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: monorepo-pypi-readback
+          path: ${{ runner.temp }}/scoped-release/delivery.json
+          if-no-files-found: error
+
+  closure:
+    name: Produce the SSOT publication checkpoint
+    needs: verify
+    if: inputs.publish-pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: monorepo-pypi-readback
+          path: ${{ runner.temp }}/closure
+      - name: Prepare publication checkpoint for review
+        env:
+          RELEASE_ID: ${{ inputs.release-id }}
+        run: |
+          checkpoint="$RUNNER_TEMP/closure"
+          jq -e --arg sha "$GITHUB_SHA" '.source == $sha and (.members | length > 0) and all(.members[]; .registry_install == "passed")' "$checkpoint/delivery.json"
+          mkdir -p .ssot/evidence/delivery
+          receipt=".ssot/evidence/delivery/$GITHUB_SHA.json"
+          python3 -c 'import json,sys; from pathlib import Path; Path(sys.argv[2]).write_bytes(json.dumps(json.loads(Path(sys.argv[1]).read_text()), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())' "$checkpoint/delivery.json" "$receipt"
+          uv run --locked ssot release publish . --release-id "$RELEASE_ID"
+          uv run --locked ssot validate .
+          git add -N -- .ssot
+          git diff --binary -- .ssot > "$checkpoint/ssot-publication.patch"
+          test -s "$checkpoint/ssot-publication.patch"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: monorepo-ssot-publication-checkpoint
+          path: ${{ runner.temp }}/closure
+          if-no-files-found: error

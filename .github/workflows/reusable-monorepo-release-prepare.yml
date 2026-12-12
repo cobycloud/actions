@@ -1,0 +1,149 @@
+name: Monorepo release prepare
+
+on:
+  workflow_call:
+    inputs:
+      actions-revision:
+        description: Full CobyCloud Actions commit SHA matching the caller pin.
+        type: string
+        required: true
+      release-id:
+        type: string
+        required: true
+      open-pr:
+        description: Open a draft PR after preparing and verifying the patch.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: '3.12'
+  HELPER: .cobycloud-actions/actions/_lib/monorepo_governance.py
+
+concurrency:
+  group: monorepo-release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare reviewed Python release changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require dispatch from a protected branch
+        env:
+          DISPATCH_EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          test "$DISPATCH_EVENT" = workflow_dispatch
+          test "$REF_TYPE" = branch
+          test "$REF_PROTECTED" = true
+      - name: Require an immutable catalog reference
+        env:
+          CATALOG_REF: ${{ inputs.actions-revision }}
+        run: '[[ "$CATALOG_REF" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: .cobycloud-actions
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - name: Verify the release and frozen scope
+        id: plan
+        env:
+          RELEASE_ID: ${{ inputs.release-id }}
+        run: |
+          uv run --locked ssot validate .
+          uv run --locked python "$HELPER" prepare "$RUNNER_TEMP/release-prepare"
+          plan="$RUNNER_TEMP/release-prepare/release-plan.json"
+          {
+            printf 'version=%s\n' "$(jq -er .version "$plan")"
+            printf 'manifest=%s\n' "$(jq -er .manifest "$plan")"
+          } >> "$GITHUB_OUTPUT"
+      - name: Bump the approved member
+        uses: cobycloud/actions/actions/version-bump@78993c779f456455e6272fdb1fffdd3114ecbbc4
+        with:
+          version: ${{ steps.plan.outputs.version }}
+          pyproject-files: ${{ steps.plan.outputs.manifest }}
+          package-json-files: ''
+          cargo-files: ''
+      - name: Refresh the uv lock and prepare the review patch
+        env:
+          MANIFEST: ${{ steps.plan.outputs.manifest }}
+        run: |
+          uv lock
+          uv lock --check
+          test "$(git diff --name-only -- . | grep -Fvx -e "$MANIFEST" -e uv.lock | wc -l)" -eq 0
+          git diff --exit-code -- "$MANIFEST" >/dev/null && exit 1
+          git diff --binary -- "$MANIFEST" uv.lock > "$RUNNER_TEMP/release-prepare/release.patch"
+      - if: steps.plan.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: monorepo-release-preparation
+          path: ${{ runner.temp }}/release-prepare
+          if-no-files-found: error
+
+  review:
+    name: Open a draft release preparation PR
+    if: inputs.open-pr
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: monorepo-release-preparation
+          path: ${{ runner.temp }}/release-prepare
+      - name: Write the bounded review branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ github.ref_name }}
+        run: |
+          checkpoint="$RUNNER_TEMP/release-prepare"
+          plan="$checkpoint/release-plan.json"
+          test "$(jq -er .source "$plan")" = "$GITHUB_SHA"
+          git check-ref-format --branch "$BASE_BRANCH"
+          manifest=$(jq -er .manifest "$plan")
+          version=$(jq -er .version "$plan")
+          release=$(jq -er .release_id "$plan")
+          [[ "$manifest" =~ ^pkgs/[0-9]{3}-[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+/pyproject\.toml$ ]]
+          git apply --index -- "$checkpoint/release.patch"
+          test -z "$(git diff --cached --name-only | grep -Fvx -e "$manifest" -e uv.lock)"
+          git diff --cached --name-only -- "$manifest" | grep -Fx "$manifest"
+          gh auth setup-git
+          test "$(git ls-remote --exit-code origin "refs/heads/$BASE_BRANCH" | cut -f1)" = "$GITHUB_SHA"
+          branch="monorepo/release-$(printf '%s\n' "$release" "$GITHUB_SHA" | sha256sum | cut -c1-20)"
+          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+            git fetch origin "refs/heads/$branch"
+            test "$(git rev-parse FETCH_HEAD^)" = "$GITHUB_SHA"
+            test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git write-tree)"
+          else
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Prepare release $release ($version)"
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          existing=$(gh pr list --head "$branch" --base "$BASE_BRANCH" --json url --jq '.[0].url // empty')
+          if [[ -z "$existing" ]]; then
+            gh pr create --draft --head "$branch" --base "$BASE_BRANCH" \
+              --title "Prepare release $release ($version)" \
+              --body "Prepared from $GITHUB_SHA with the reviewed frozen SSOT scope. Review the release plan artifact before merging."
+          else
+            printf '%s\n' "$existing"
+          fi

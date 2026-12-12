@@ -6,10 +6,15 @@ on:
       - .github/workflows/*uv-workspace-distributions.yml
       - actions/_lib/uv_rehearsal.py
       - .github/workflows/reusable-uv-scoped-release.yml
+      - .github/workflows/reusable-monorepo-*.yml
+      - .github/workflows/reusable-ssot-governance.yml
+      - .github/workflows/reusable-python-branch-coverage.yml
       - actions/_lib/uv_distributions.py
+      - actions/_lib/monorepo_governance.py
       - actions/uv-workspace-pypi-publish/**
       - actions/uv-workspace-readmes/**
       - tests/test_uv_distributions.py
+      - tests/test_monorepo_governance.py
       - tests/uv_consumer_fixture.py
   workflow_dispatch:
 
@@ -29,3 +34,4 @@ jobs:
           version: "0.13.6"
           enable-cache: false
       - run: uv run --no-project --python 3.12 --with readme-standards==0.2.0 --with packaging==26.4 python -m unittest discover -s tests -p test_uv_distributions.py -v
+      - run: uv run --no-project --python 3.12 --with packaging==26.4 python -m unittest discover -s tests -p test_monorepo_governance.py -v
