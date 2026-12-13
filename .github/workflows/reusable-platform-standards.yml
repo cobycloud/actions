@@ -1,0 +1,63 @@
+name: Platform Standards governance pack
+
+on:
+  workflow_call:
+    secrets:
+      MONOREPO_GOVERNANCE_READ_TOKEN:
+        required: true
+      PLATFORM_STANDARDS_READ_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+
+jobs:
+  verify:
+    name: Verify installed governance pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+          registry-url: https://npm.pkg.github.com
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - name: Install locked Python workspace
+        env:
+          PLATFORM-STANDARDS_READ_TOKEN: ${{ secrets.PLATFORM_STANDARDS_READ_TOKEN }}
+          GIT_CONFIG_COUNT: '2'
+          GIT_CONFIG_KEY_0: credential.https://github.com/groupsum/.platform-standards.git.helper
+          GIT_CONFIG_VALUE_0: '!GH_TOKEN="$PLATFORM_STANDARDS_READ_TOKEN" gh auth git-credential'
+          MONOREPO_GOVERNANCE_READ_TOKEN: ${{ secrets.MONOREPO_GOVERNANCE_READ_TOKEN }}
+          GIT_CONFIG_KEY_1: credential.https://github.com/groupsum/.monorepo-governance.git.helper
+          GIT_CONFIG_VALUE_1: '!GH_TOKEN="$MONOREPO_GOVERNANCE_READ_TOKEN" gh auth git-credential'
+        run: |
+          export PLATFORM_STANDARDS_READ_TOKEN="$(printenv PLATFORM-STANDARDS_READ_TOKEN)"
+          : "${PLATFORM_STANDARDS_READ_TOKEN:?Set the read-only Platform Standards secret}"
+          uv sync --locked
+      - run: npm install --global pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+      - run: uv run --locked playwright install --with-deps chromium
+      - run: mkdir -p "$RUNNER_TEMP/verified"
+      - name: Verify Platform Standards
+        run: uv run --locked platform-standards verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: hashFiles('pnpm-lock.yaml') != '' && github.ref_type == 'tag'
+        with:
+          name: test-results
+          path: |
+            ${{ runner.temp }}/verified/ui-junit.xml
+            ${{ runner.temp }}/verified/packed/uix-consumer*/pack-0/*.tgz
+          if-no-files-found: error
