@@ -53,6 +53,21 @@ build-backend = "hatchling.build"
 
 
 class WorkspaceQualification(unittest.TestCase):
+    def test_v2_membership_uses_resolved_catalog_and_rejects_drift(self):
+        member = {"name": "sample-pkg", "path": "pkgs/010-core/sample"}
+        authored = {"schema_version": "2.0.0", "layers": [{"id": "010-core"}],
+                    "packages": [{"id": "sample-pkg", "path": member["path"]}]}
+        resolved = {**authored, "packages": [{**member, "name": "sample_pkg", "ecosystem": "pypi"}]}
+        with patch.object(workspace, "document", return_value=authored), patch.object(
+            workspace, "run", return_value=json.dumps(resolved)
+        ) as run:
+            workspace.index_check([member])
+            self.assertEqual([call.args[3] for call in run.call_args_list], ["resolve", "validate", "check"])
+            with self.assertRaisesRegex(ValueError, "membership drift"):
+                workspace.index_check([{**member, "path": "other"}])
+            with self.assertRaisesRegex(ValueError, "explicitly"):
+                workspace.index_check([member], refresh=True)
+
     def test_one_then_two_members_and_installed_artifacts(self):
         previous = Path.cwd()
         with TemporaryDirectory() as checkout, TemporaryDirectory() as tasks:

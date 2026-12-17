@@ -146,6 +146,10 @@ def check_readmes():
 def index_check(members, refresh=False):
     path = Path("index.toml")
     index = document(path)
+    if index.get("schema_version") == "2.0.0":
+        if refresh:
+            raise ValueError("Reconcile v2 layout declarations explicitly before qualification")
+        index = json.loads(run("index-toml", "--file", str(path), "resolve", capture=True))
     layers = {layer["id"] for layer in index["layers"]}
     rows = [row for row in index.get("packages", []) if row.get("ecosystem") == "pypi"]
     expected = {(row["name"], row["path"]) for row in members}
