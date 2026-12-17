@@ -1,0 +1,40 @@
+name: Verify PQC Release Manifest
+description: Require an ML-DSA-65 signature over the expected artifact, project, and release.
+inputs:
+  artifact:
+    description: Exact artifact path.
+    required: true
+  project:
+    description: Expected project identity from trusted workflow configuration.
+    required: true
+  release:
+    description: Expected release identity from trusted workflow configuration.
+    required: true
+  manifest:
+    description: Detached release manifest path.
+    required: true
+  signature:
+    description: Detached ML-DSA-65 signature path.
+    required: true
+  trusted-public-key:
+    description: ML-DSA-65 public key PEM path from independently managed trust.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify required ML-DSA-65 signature
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.artifact }}
+        PROJECT: ${{ inputs.project }}
+        RELEASE: ${{ inputs.release }}
+        MANIFEST: ${{ inputs.manifest }}
+        SIGNATURE: ${{ inputs.signature }}
+        PUBLIC_KEY: ${{ inputs.trusted-public-key }}
+      run: |
+        set -euo pipefail
+        options=(
+          --artifact="$ARTIFACT" --project="$PROJECT" --release="$RELEASE"
+          --manifest="$MANIFEST" --signature="$SIGNATURE" --key="$PUBLIC_KEY"
+        )
+        python3 "$GITHUB_ACTION_PATH/release_manifest.py" verify "${options[@]}"
