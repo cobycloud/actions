@@ -169,6 +169,7 @@ jobs:
           retention-days: 14
 
   apply:
+    timeout-minutes: 30
     if: >-
       ${{ always() && !cancelled() && !inputs.plan-only &&
       ((!inputs.sealed-promotion && needs.plan.result == 'success') ||
@@ -262,11 +263,13 @@ jobs:
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
           echo "secret=$secret" >> "$GITHUB_OUTPUT"
       - name: Acquire VM104 mutation lease
+        timeout-minutes: 6
         id: host_lock
         uses: ./.cobycloud-actions/actions/host-mutation-lock
         with:
           operation: acquire
           lock-name: vm104
+          timeout-seconds: "300"
       - name: Compare with current VM104 state under the lease
         if: ${{ inputs.sealed-promotion }}
         uses: ./.cobycloud-actions/actions/wyrmctl-plan
@@ -307,6 +310,7 @@ jobs:
           audit-log: deployment-evidence/wyrmctl-audit.json
           rollback-plan: deployment-evidence/wyrmctl-rollback.json
       - name: Build and deploy reviewed Compose stack
+        timeout-minutes: 15
         shell: bash
         env:
           COMPOSE_FILE: ${{ inputs.compose-file }}

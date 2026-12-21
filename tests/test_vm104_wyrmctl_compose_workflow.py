@@ -5,6 +5,16 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/reusable-vm104-wyrmctl-compose-deploy.yml"
 
 
+def test_apply_limits_wait_and_compose_before_cleanup() -> None:
+    apply = WORKFLOW.read_text(encoding="utf-8").split("\n  apply:\n", 1)[1]
+    assert apply.startswith("    timeout-minutes: 30\n")
+    lease = apply.split("Acquire VM104 mutation lease\n")[1].split("      - name:", 1)[0]
+    assert 'timeout-seconds: "300"' in lease
+    assert "timeout-minutes: 6" in lease
+    assert "Build and deploy reviewed Compose stack\n        timeout-minutes: 15" in apply
+    assert "Release VM104 mutation lease\n        if: always() && steps.host_lock.outputs.owner-token" in apply
+
+
 def test_vm104_workflow_enforces_runner_and_network_boundaries() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
 
