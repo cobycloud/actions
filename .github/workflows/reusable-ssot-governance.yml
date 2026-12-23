@@ -3,6 +3,10 @@ name: SSOT governance
 on:
   workflow_call:
     inputs:
+      shortlived:
+        description: Use isolated runners for private same-repository runs.
+        type: boolean
+        default: false
       actions-revision:
         description: Full CobyCloud Actions commit SHA matching the caller pin.
         type: string
@@ -22,7 +26,11 @@ env:
 jobs:
   preview:
     name: Validate SSOT and preview convergence
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ fromJSON(inputs.shortlived && github.event.repository.private &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+          && '{"group":"shortlived","labels":["Linux","X64"]}' || '"ubuntu-24.04"') }}
     timeout-minutes: 20
     steps:
       - name: Require dispatch from a protected branch

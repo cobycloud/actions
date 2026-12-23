@@ -297,6 +297,19 @@ def verify_report(report):
         raise ValueError("Expected one passing result for every SSOT-linked case")
 
 
+def linked_ids(rows):
+    ids = []
+    for row in rows:
+        execution = row.get("execution")
+        if execution is None or not row.get("feature_ids"):
+            continue
+        if not isinstance(execution, dict):
+            raise TypeError("Expected an execution object or null")
+        if execution.get("argv"):
+            ids.append(row["id"])
+    return ids
+
+
 def ssot_checks(root, config, reports, mode):
     members = registries(root, config)
     for index, (registry_id, path) in enumerate(members.items()):
@@ -322,11 +335,7 @@ def ssot_checks(root, config, reports, mode):
             )
         else:
             data = json_file(path / ".ssot/registry.json")
-            ids = [
-                row["id"]
-                for row in data["tests"]
-                if row.get("feature_ids") and row.get("execution", {}).get("argv")
-            ]
+            ids = linked_ids(data["tests"])
             if not ids and path != root:
                 continue
             if not ids:

@@ -3,6 +3,18 @@ name: Monorepo CI
 on:
   workflow_call:
     inputs:
+      shortlived:
+        description: Use isolated runners for private same-repository runs.
+        type: boolean
+        default: false
+      test-fixtures:
+        description: Enable repository setup and cleanup for native and linked tests.
+        type: boolean
+        default: false
+      ruff-baseline-sha256:
+        description: Reviewed migration inventory digest.
+        type: string
+        default: ''
       actions-revision:
         description: Full CobyCloud Actions commit SHA matching the caller pin.
         type: string
@@ -18,7 +30,11 @@ env:
 jobs:
   policy:
     name: Repository conformance and package index
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ fromJSON(inputs.shortlived && github.event.repository.private &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+          && '{"group":"shortlived","labels":["Linux","X64"]}' || '"ubuntu-24.04"') }}
     timeout-minutes: 20
     outputs:
       pypi: ${{ steps.layout.outputs.pypi }}
@@ -53,8 +69,14 @@ jobs:
       - name: Check workspace and member READMEs
         run: uv run --locked --all-packages python .cobycloud-actions/actions/_lib/uv_distributions.py readmes
       - name: Check Python style and types
+        env:
+          BASELINE: ${{ inputs.ruff-baseline-sha256 }}
         run: |
-          uv run --locked --all-packages ruff check tests pkgs
+          if [[ -n "$BASELINE" ]]; then
+            uv run --locked --all-packages python .cobycloud-actions/actions/_lib/ruff_inventory.py
+          else
+            uv run --locked --all-packages ruff check tests pkgs
+          fi
           uv run --locked --all-packages ty check tests pkgs
       - if: steps.layout.outcome == 'success'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -66,7 +88,11 @@ jobs:
   workspace:
     name: Native workspace and isolated artifacts
     needs: policy
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ fromJSON(inputs.shortlived && github.event.repository.private &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+          && '{"group":"shortlived","labels":["Linux","X64"]}' || '"ubuntu-24.04"') }}
     timeout-minutes: 45
     steps:
       - name: Require an immutable catalog reference
@@ -97,8 +123,14 @@ jobs:
           [[ "$package_manager" =~ ^pnpm@[0-9]+\.[0-9]+\.[0-9]+$ ]]
           npm install -g --ignore-scripts "$package_manager"
           pnpm install --frozen-lockfile --ignore-scripts
+      - name: Prepare test fixtures
+        if: inputs.test-fixtures
+        run: bash .github/scripts/test-fixtures.sh start
       - name: Run the native Python suite
         run: uv run --locked --all-packages pytest --import-mode=importlib
+      - name: Release test fixtures
+        if: always() && inputs.test-fixtures
+        run: bash .github/scripts/test-fixtures.sh stop
       - name: Test the installed Python wheel and sdist
         if: needs.policy.outputs.pypi == 'true'
         run: |
@@ -127,8 +159,12 @@ jobs:
   ssot:
     name: SSOT ${{ matrix.gate }}
     needs: policy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    runs-on: >-
+      ${{ fromJSON(inputs.shortlived && github.event.repository.private &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+          && '{"group":"shortlived","labels":["Linux","X64"]}' || '"ubuntu-24.04"') }}
+    timeout-minutes: ${{ inputs.test-fixtures && 60 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -162,10 +198,16 @@ jobs:
           [[ "$package_manager" =~ ^pnpm@[0-9]+\.[0-9]+\.[0-9]+$ ]]
           npm install -g --ignore-scripts "$package_manager"
           pnpm install --frozen-lockfile --ignore-scripts
+      - name: Prepare test fixtures
+        if: inputs.test-fixtures && matrix.gate == 'linked'
+        run: bash .github/scripts/test-fixtures.sh start
       - name: Check the SSOT registry
         env:
           SSOT_GATE: ${{ matrix.gate }}
         run: python3 "$HELPER" "$SSOT_GATE" "$RUNNER_TEMP/ssot"
+      - name: Release test fixtures
+        if: always() && inputs.test-fixtures && matrix.gate == 'linked'
+        run: bash .github/scripts/test-fixtures.sh stop
       - if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -177,7 +219,11 @@ jobs:
     name: Monorepo CI
     if: always()
     needs: [policy, workspace, ssot]
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ fromJSON(inputs.shortlived && github.event.repository.private &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+          && '{"group":"shortlived","labels":["Linux","X64"]}' || '"ubuntu-24.04"') }}
     steps:
       - name: Require every gate to pass
         env:
