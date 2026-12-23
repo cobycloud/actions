@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 import tempfile
@@ -7,9 +8,56 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "actions/_lib"))
 import monorepo_governance as governance
+import ruff_inventory
 
 
 class MonorepoGovernanceTests(unittest.TestCase):
+    def test_linked_selection_skips_only_unlinked_or_non_executable_records(self):
+        linked = {"feature_ids": ["feat:a"], "id": "test:a"}
+        run = {"argv": ["pytest"]}
+        rows = [
+            linked,
+            dict(linked, execution=None),
+            dict(linked, execution={}),
+            dict(linked, execution=run),
+            {"execution": run},
+        ]
+        self.assertEqual(governance.linked_ids(rows), ["test:a"])
+        with self.assertRaises(TypeError):
+            governance.linked_ids([dict(linked, execution=[])])
+
+    def test_inventory_requires_both_reviewed_digest_and_exact_findings(self):
+        data = b'{"source.py": {"ANN001 f missing": 1}}'
+        digest = hashlib.sha256(data).hexdigest()
+        with patch.object(ruff_inventory, "inventory", return_value=json.loads(data)):
+            ruff_inventory.verify(data, digest)
+            with self.assertRaises(ValueError):
+                ruff_inventory.verify(data + b" ", digest)
+        for changed in ({}, {"source.py": {"ANN001 g missing": 1}}):
+            with (
+                patch.object(ruff_inventory, "inventory", return_value=changed),
+                self.assertRaises(ValueError),
+            ):
+                ruff_inventory.verify(data, digest)
+
+    def test_runner_scope_and_default_gates(self):
+        for name, count in (("monorepo-ci", 4), ("ssot-governance", 1)):
+            path = Path(__file__).resolve().parents[1] / ".github/workflows"
+            workflow = (path / f"reusable-{name}.yml").read_text()
+            for guard in (
+                "inputs.shortlived && github.event.repository.private",
+                "github.event.pull_request.head.repo.full_name == github.repository",
+                '"ubuntu-24.04"',
+            ):
+                self.assertEqual(workflow.count(guard), count)
+            if name == "monorepo-ci":
+                self.assertEqual(
+                    workflow.count("if: always() && inputs.test-fixtures"), 2
+                )
+                self.assertIn("ruff check tests pkgs", workflow)
+                self.assertIn("ty check tests pkgs", workflow)
+                self.assertIn("needs: [policy, workspace, ssot]", workflow)
+
     def test_linked_report_requires_each_case_to_pass_once(self):
         report = {
             "resolved_tests": [{"id": "tst:layout"}],

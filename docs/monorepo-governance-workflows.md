@@ -15,3 +15,26 @@ The CI profile runs the full applicable workspace. Use a private named pnpm root
 SSOT maintenance and releases run from protected-branch manual dispatches. Preparation uses a collected or passing `release-preparation` evidence record attached to the SSOT release. Its file records `release_id`, the exact frozen `boundary_ids`, and the one indexed `package_id` whose manifest to bump. The new version comes from the release record. Promotion then uses the existing [scoped release qualification](../.github/workflows/reusable-uv-scoped-release.yml) contract for package identities, hashes, and destination.
 
 The delivery lane supports PyPI and TestPyPI for a promoted root release. Configure Trusted Publishing and protected environments before enabling delivery. The upload job uses only the qualified bundle and does not run the consumer’s package code. Composed workspace delivery requiring signed receipts, non-Python registry publication, and automatic landing of the SSOT closure patch require their own qualification.
+
+## Optional migration inputs
+
+Both CI and SSOT preview default to Ubuntu 24.04 on GitHub. Set `shortlived: true`
+only for private repositories admitted to the isolated Linux X64 runner group.
+Fork PRs, public repositories and other event types retain the hosted runner.
+Keep group access restricted to trusted repositories.
+
+CI supports two independent opt-ins.
+
+* `test-fixtures: true` calls `bash .github/scripts/test-fixtures.sh start`
+  before native pytest and before linked SSOT execution, in separate jobs.
+  Export job variables through GITHUB_ENV and implement idempotent `stop` cleanup
+  even after partial setup. The SSOT job gets 60 minutes with fixtures enabled.
+* `ruff-baseline-sha256` pins the exact bytes of a reviewed
+  `tests/governance/ruff-baseline.json`. Use only for inherited diagnostics.
+  Full Ruff output must match counts by relative path, rule, qualified scope and
+  message. Remove resolved entries and review the new digest in the same PR.
+  Leave the input empty for clean repositories. Type checks always run on the
+  normal success path.
+
+Linked selection ignores absent and null execution metadata. A root registry
+still needs executable coverage and every selected case must pass.
