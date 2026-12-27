@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import time
 import tempfile
 from urllib.request import Request, urlopen
 
@@ -17,6 +19,12 @@ PREFIX = f"ghcr.io/{REPOSITORY}-"
 DIGEST = r"sha256:[0-9a-f]{64}"
 SLSA = "https://slsa.dev/provenance/v0.2"
 SPDX = "https://spdx.dev/Document"
+ROOT = ".github/workflows/release-images.yml"
+BUILDER = ".github/workflows/trusted-relay.yml"
+# These are the reviewed workflow bytes with only the two publisher pins
+# and the three builder pins replaced by 40 ASCII a characters, respectively.
+BUILDER_HASH = "9fe66b49169ee9238fbf27b6300d40d04e18d0e61b1fdc8d9b95a16dadec988b"
+ROOT_HASH = "573c1f018e3267b3da8468a5f0f8c87b846a409346c74af546403c53d5a38f42"
 
 
 def require(condition, message):
@@ -57,6 +65,55 @@ def github(path, token):
     })
     with urlopen(request, timeout=25) as response:
         return json.load(response)
+
+
+def verify_workflow(path, commit, pin, count, fingerprint, token):
+    response = github(f"repos/{REPOSITORY}/contents/{path}?ref={commit}", token)
+    raw = base64.b64decode(response["content"])
+    require(re.fullmatch(r"[0-9a-f]{40}", pin) and raw.count(pin.encode()) == count,
+            "Workflow is missing exact release pins")
+    normalized = raw.replace(pin.encode(), b"a" * 40)
+    require(hashlib.sha256(normalized).hexdigest() == fingerprint, "Unreviewed release workflow")
+
+
+def verify_attempt(component, sha, publisher, tag, token):
+    """Bind the needs.build edge to reviewed workflow bytes and this GitHub attempt."""
+    run_id, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
+    base = f"repos/{REPOSITORY}/actions/runs/{run_id}"
+    run = github(base, token)
+    require(run["id"] == run_id and run["run_attempt"] == attempt and run["event"] == "push"
+            and run["head_sha"] == sha and run["head_branch"] == tag and run["path"] == ROOT
+            and run["repository"]["id"] == 1446920242 and run["repository"]["private"]
+            and os.environ["GITHUB_WORKFLOW_REF"] == f"{REPOSITORY}/{ROOT}@refs/tags/{tag}",
+            "Unexpected private release run")
+    workflows = run["referenced_workflows"]
+    prefix = f"{REPOSITORY}/{BUILDER}@"
+    build, = [w for w in workflows if w["path"].startswith(prefix)]
+    require(build["path"] == prefix + build["sha"], "Builder must be pinned by SHA")
+    identity = f"{PUBLISHER.removeprefix('https://github.com/')}@{publisher}"
+    require(any(w["path"] == identity and w["sha"] == publisher for w in workflows),
+            "Unexpected signer pin")
+    verify_workflow(ROOT, sha, build["sha"], 3, ROOT_HASH, token)
+    verify_workflow(BUILDER, build["sha"], publisher, 2, BUILDER_HASH, token)
+
+    # Require the matching successful private job, not a same-named step
+    # or a user-supplied artifact. Allow briefly for jobs API propagation.
+    signer = int(os.environ["SIGNER_CHECK"])
+    for index in range(7):
+        jobs = github(f"{base}/attempts/{attempt}/jobs?per_page=100", token)["jobs"]
+        builds = [j for j in jobs if j["name"] == f"{component} / build"]
+        signs = [j for j in jobs if j["name"] == f"{component} / sign / trusted"]
+        if len(builds) == len(signs) == 1 and builds[0]["status"] == "completed":
+            before, current = builds[0], signs[0]
+            require(before["head_sha"] == current["head_sha"] == sha
+                    and before["runner_group_id"] == 13 and before["conclusion"] == "success"
+                    and current["runner_group_id"] == 3
+                    and current["check_run_url"].endswith(f"/check-runs/{signer}"),
+                    "Unexpected build or signer job")
+            return
+        if index < 6:
+            time.sleep(5)
+    raise ValueError("Missing builder or signer in this run attempt")
 
 
 def check_package(image, token):
@@ -143,12 +200,25 @@ def sign(ref, publisher_sha, sha, predicate_file):
             check_predicate(statement["predicate"], sha)
 
 
-def main():
+def check_version(image, tag, digest, authfile):
+    manifest = subprocess.check_output(["skopeo", "inspect", "--raw", "--authfile", str(authfile),
+                                        f"docker://{image}:{tag[1:]}"])
+    require("sha256:" + hashlib.sha256(manifest).hexdigest() == digest, "Version digest mismatch")
+
+
+def main(mode):
+    require(mode in ("build", "sign"), "Expected build or sign")
     image, sha = os.environ["IMAGE"], os.environ["GITHUB_SHA"]
-    publisher = os.environ["PUBLISHER_SHA"]
-    options = build_options(image, os.environ["DOCKERFILE"], os.environ["BUILD_ARG"],
-                            os.environ["GITHUB_REF_NAME"], sha)
+    tag = os.environ["GITHUB_REF_NAME"]
+    options = build_options(image, os.environ["DOCKERFILE"], os.environ["BUILD_ARG"], tag, sha)
     token = os.environ.pop("GH_TOKEN")
+    if mode == "sign":
+        publisher = os.environ["PUBLISHER_SHA"]
+        digest = os.environ["TRUSTED_DIGEST"]
+        require(re.fullmatch(DIGEST, digest), "Missing trusted digest")
+        verify_attempt(image.removeprefix(PREFIX), sha, publisher, tag, token)
+    else:
+        require(not os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"), "Build must not receive OIDC")
     comparison = github(f"repos/{REPOSITORY}/compare/{sha}...master", token)
     require(comparison["merge_base_commit"]["sha"] == sha, "Tag is outside reviewed master history")
     check_package(image, token)
@@ -163,25 +233,28 @@ def main():
         os.environ["DOCKER_CONFIG"] = str(config)
         subprocess.run(["docker", "login", "ghcr.io", "--username", os.environ["GITHUB_ACTOR"],
                         "--password-stdin"], input=token, text=True, check=True)
-        metadata = tmp / "metadata.json"
-        # --push selects the runner's isolated native BuildKit lease. Credentials
-        # and the trusted publisher checkout stay outside the build context.
-        subprocess.run(["docker", "buildx", "build", *options, "--metadata-file", str(metadata), "."],
-                       check=True, cwd="relay", env=dict(os.environ, BUILDX_METADATA_PROVENANCE="max"))
-        digest = json.loads(metadata.read_bytes())["containerimage.digest"]
-        require(re.fullmatch(DIGEST, digest), "Missing immutable BuildKit digest")
+        if mode == "build":
+            metadata = tmp / "metadata.json"
+            # --push selects the isolated native BuildKit lease. Credentials
+            # and the trusted publisher checkout stay outside the context.
+            subprocess.run(["docker", "buildx", "build", *options, "--metadata-file", str(metadata), "."],
+                           check=True, cwd="relay", env=dict(os.environ, BUILDX_METADATA_PROVENANCE="max"))
+            digest = json.loads(metadata.read_bytes())["containerimage.digest"]
+            require(re.fullmatch(DIGEST, digest), "Missing immutable BuildKit digest")
+            check_package(image, token)
         ref = f"{image}@{digest}"
-        check_package(image, token)
         layout = tmp / "oci"
+        check_version(image, tag, digest, config / "config.json")
         readback(ref, config / "config.json", layout)
         predicate = pulled_predicate(layout, digest, sha)
-        path = tmp / "predicate.json"
-        path.write_text(json.dumps(predicate), encoding="utf-8")
-        sign(ref, publisher, sha, path)
-        print(f"Verified private image, SBOM, signature and build provenance for {ref}")
+        if mode == "sign":
+            path = tmp / "predicate.json"
+            path.write_text(json.dumps(predicate), encoding="utf-8")
+            sign(ref, publisher, sha, path)
+        print(f"Verified private {mode} for {ref}")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"digest={digest}", file=output)
 
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:])

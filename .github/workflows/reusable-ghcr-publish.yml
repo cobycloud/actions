@@ -7,6 +7,11 @@ on:
         type: string
         required: false
         default: ubuntu-latest
+      trusted-digest:
+        description: Digest from the approved private Relay build in this run.
+        type: string
+        required: false
+        default: ''
       docker-api-version:
         description: Optional Docker API version for runners with an older daemon.
         type: string
@@ -80,10 +85,10 @@ permissions:
 
 jobs:
   publish:
-    # Group admission covers the whole file. A generic self-hosted or per-slot
-    # label must never select a trusted Groupsum runner through this legacy job.
+    # Only the private caller may request an isolated build slot. Never
+    # route its digest through the general publisher or rebuild at signing.
     if: >-
-      inputs.runner != 'groupsum-trusted' &&
+      inputs.trusted-digest == '' && inputs.runner != 'groupsum-trusted' &&
       (github.repository_owner_id != '154551293' ||
        contains(fromJSON('["shortlived","ubuntu-latest","ubuntu-22.04","ubuntu-24.04","ubuntu-26.04","ubuntu-24.04-arm","ubuntu-22.04-arm"]'), inputs.runner))
     runs-on: ${{ inputs.runner }}
@@ -323,10 +328,10 @@ jobs:
               raise SystemExit('Missing verified build provenance predicate')
 
   trusted:
-    # Check the caller before assigning a runner. The group also admits only
-    # this reusable file at the reviewed, immutable publisher commit.
+    # Signing runs independently, with no source checkout or BuildKit lease.
     if: >-
-      inputs.runner == 'groupsum-trusted' && github.event_name == 'push' &&
+      inputs.runner == 'shortlived' && startsWith(inputs.trusted-digest, 'sha256:') &&
+      github.event_name == 'push' &&
       github.repository_id == '1446920242' && github.repository == 'groupsum/envelope-relay' &&
       github.event.repository.private && github.event.created && !github.event.deleted && !github.event.forced &&
       startsWith(github.ref, 'refs/tags/v') &&
@@ -339,10 +344,11 @@ jobs:
        (inputs.image == 'ghcr.io/groupsum/envelope-relay-uix' && inputs.dockerfile == 'pkgs/relay-uix/Dockerfile' &&
         inputs.build-args == format('RELAY_IMAGE_VERSION={0}', github.ref_name)))
     runs-on:
-      group: groupsum-trusted
-      labels: [self-hosted, Linux, X64, sad-lewin, groupsum-trusted]
+      group: shortlived
+      labels: [self-hosted, Linux, X64, sad-lewin, shortlived]
     timeout-minutes: 30
     permissions:
+      actions: read
       contents: read
       packages: write
       id-token: write
@@ -363,6 +369,7 @@ jobs:
               raise SystemExit("The trusted publisher requires an exact workflow SHA")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"sha={sha}", file=output)
+              print(f"check={int(job['check_run_id'])}", file=output)
 
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
@@ -372,19 +379,15 @@ jobs:
           persist-credentials: false
           sparse-checkout: tools
 
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          ref: ${{ github.sha }}
-          path: relay
-          persist-credentials: false
-
       - uses: cobycloud/actions/actions/install-cosign@06dfd083d88528d9ab0f421b4d656b582155f3d7
 
-      - name: Build, read back and sign the private release
+      - name: Verify this attempt’s private build and sign its immutable digest
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISHER_SHA: ${{ steps.publisher.outputs.sha }}
+          SIGNER_CHECK: ${{ steps.publisher.outputs.check }}
+          TRUSTED_DIGEST: ${{ inputs.trusted-digest }}
           IMAGE: ${{ inputs.image }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           BUILD_ARG: ${{ inputs.build-args }}
@@ -394,8 +397,7 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_REF_NAME" =~ $TAG_REGEX ]]
           test "$(git -C publisher rev-parse HEAD)" = "$PUBLISHER_SHA"
-          test "$(git -C relay rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 -I publisher/tools/relay_ghcr.py
+          python3 -I publisher/tools/relay_ghcr.py sign
 
   reject:
     if: always() && needs.publish.result == 'skipped' && needs.trusted.result == 'skipped'
