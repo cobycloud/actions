@@ -2,4 +2,4 @@ self-hosted-runner:
   labels:
     - vm104
     - sad-lewin
-    - groupsum-trusted
+    - shortlived
