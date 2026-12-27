@@ -214,21 +214,39 @@ def layout(root, config, rows, ecosystems):
     for caller, shared in required_workflows(config).items():
         path = require_file(root, f".github/workflows/{caller}.yml")
         source = path.read_text(encoding="utf-8")
-        reference = (
-            rf"(?m)^\s+uses: cobycloud/actions/\.github/workflows/reusable-{shared}\.yml"
-            r"@([0-9a-f]{40})[ \t]*$"
-        )
-        match = re.search(reference, source)
-        if not match or re.search(r"(?m)^\s+steps:", source):
-            raise ValueError(
-                f"{path}: expected a pinned, thin reusable workflow caller"
-            )
-        if not re.search(
-            rf'(?m)^\s+actions-revision: ["\']?{match[1]}["\']?[ \t]*$', source
+        verify_caller(path, source, shared, config)
+
+
+def verify_caller(path, source, shared, config):
+    """Check the workflow and helper independently for organization-local mirrors."""
+    owner = "cobycloud/actions"
+    revision = config.get("actions_ref")
+    mirror = config.get("workflow_mirror_ref")
+    if mirror is not None and shared in ("monorepo-ci", "ssot-governance"):
+        owner = config.get("repository", "")
+        if (
+            not re.fullmatch(r"[\w.-]+/[\w.-]+", owner, re.ASCII)
+            or owner != os.getenv("GITHUB_REPOSITORY", owner)
+            or not re.fullmatch(r"[a-f0-9]{40}", mirror)
+            or not re.fullmatch(r"[a-f0-9]{40}", revision or "")
         ):
-            raise ValueError(f"{path}: actions-revision must match the caller pin")
-        if config.get("actions_ref") and config["actions_ref"] != match[1]:
-            raise ValueError(f"{path}: caller pin differs from the profile")
+            raise ValueError(f"{path}: invalid repository-local workflow pin")
+    else:
+        mirror = None
+    reference = (
+        rf"(?m)^\s+uses: {re.escape(owner)}/\.github/workflows/reusable-{shared}\.yml"
+        r"@([0-9a-f]{40})[ \t]*$"
+    )
+    match = re.search(reference, source)
+    if not match or re.search(r"(?m)^\s+steps:", source):
+        raise ValueError(f"{path}: expected a pinned, thin reusable workflow caller")
+    if (mirror or revision) and (mirror or revision) != match[1]:
+        raise ValueError(f"{path}: caller pin differs from the profile")
+    helper = revision if mirror else match[1]
+    if not re.search(
+        rf'(?m)^\s+actions-revision: ["\']?{helper}["\']?[ \t]*$', source
+    ):
+        raise ValueError(f"{path}: actions-revision differs from the catalog pin")
 
 
 def reconcile(root, ecosystems):
