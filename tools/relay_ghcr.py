@@ -22,9 +22,11 @@ SPDX = "https://spdx.dev/Document"
 ROOT = ".github/workflows/release-images.yml"
 BUILDER = ".github/workflows/trusted-relay.yml"
 # These are the reviewed workflow bytes with only the two publisher pins
-# and the three builder pins replaced by 40 ASCII a characters, respectively.
-BUILDER_HASH = "9fe66b49169ee9238fbf27b6300d40d04e18d0e61b1fdc8d9b95a16dadec988b"
-ROOT_HASH = "573c1f018e3267b3da8468a5f0f8c87b846a409346c74af546403c53d5a38f42"
+# and three builder pins replaced by 40 ASCII a characters, respectively.
+# Keep the manifest workflow's independent, immutable pin in the root hash.
+# Build and sign are separate jobs on distinct ephemeral runners in group 13.
+BUILDER_HASH = "de6c90e19f7b23eda6dacbe32266419be67a503a34a7ba7af2f145801fd0f285"
+ROOT_HASH = "91a29e51191dc7c4c97e9e0c1bdcce5c243c9905610309c6a717611767970545"
 
 
 def require(condition, message):
@@ -107,7 +109,9 @@ def verify_attempt(component, sha, publisher, tag, token):
             before, current = builds[0], signs[0]
             require(before["head_sha"] == current["head_sha"] == sha
                     and before["runner_group_id"] == 13 and before["conclusion"] == "success"
-                    and current["runner_group_id"] == 3
+                    and current["runner_group_id"] == 13
+                    and before["runner_id"] and current["runner_id"]
+                    and before["runner_id"] != current["runner_id"]
                     and current["check_run_url"].endswith(f"/check-runs/{signer}"),
                     "Unexpected build or signer job")
             return

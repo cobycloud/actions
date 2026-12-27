@@ -266,6 +266,19 @@ class TrustedRelease(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         relay.verify_workflow("file", SHA, PIN, 2, expected, "token")
 
+    def test_root_binds_three_builder_calls_and_an_independent_manifest(self):
+        builder = b"trusted-relay.yml@" + PIN.encode() + b"\n"
+        manifest = b"release-manifest.yml@" + b"e" * 40 + b"\n"
+        root = builder * 3 + manifest
+        expected = hashlib.sha256(root.replace(PIN.encode(), SHA.encode())).hexdigest()
+        for raw in [root, root.replace(b"e" * 40, PIN.encode()), root.replace(b"e" * 40, b"d" * 40)]:
+            with patch.object(relay, "github", return_value={"content": base64.b64encode(raw)}):
+                if raw == root:
+                    relay.verify_workflow(relay.ROOT, SHA, PIN, 3, expected, "token")
+                else:
+                    with self.assertRaises(ValueError):
+                        relay.verify_workflow(relay.ROOT, SHA, PIN, 3, expected, "token")
+
     def test_bind_signing_to_approved_builder_and_current_attempt(self):
         builder = "c" * 40
         run = dict(id=12, head_sha=SHA, run_attempt=2, event="push", head_branch=TAG, path=relay.ROOT,
@@ -273,15 +286,16 @@ class TrustedRelease(unittest.TestCase):
                        {"path": f"{relay.REPOSITORY}/{relay.BUILDER}@{builder}", "sha": builder},
                        {"path": relay.PUBLISHER.removeprefix("https://github.com/") + "@" + PIN, "sha": PIN},
                    ])
-        before = dict(name="api / build", head_sha=SHA, status="completed", conclusion="success", runner_group_id=13)
-        current = dict(name="api / sign / trusted", head_sha=SHA, runner_group_id=3, check_run_url="test/check-runs/27")
+        before = dict(name="api / build", head_sha=SHA, status="completed", conclusion="success", runner_group_id=13, runner_id=11)
+        current = dict(name="api / sign / trusted", head_sha=SHA, runner_group_id=13, runner_id=12, check_run_url="test/check-runs/27")
         env = dict(GITHUB_RUN_ID="12", GITHUB_RUN_ATTEMPT="2", SIGNER_CHECK="27",
                    GITHUB_WORKFLOW_REF=f"{relay.REPOSITORY}/{relay.ROOT}@refs/tags/{TAG}")
         for changes, build_changes, sign_changes in [
             ({}, {}, {}), ({"head_sha": PIN}, {}, {}), ({"run_attempt": 1}, {}, {}),
             ({"referenced_workflows": run["referenced_workflows"][:1]}, {}, {}),
             ({}, {"runner_group_id": 3}, {}), ({}, {"conclusion": "failure"}, {}),
-            ({}, {}, {"check_run_url": "test/check-runs/22"}), ({}, {}, {"runner_group_id": 13}),
+            ({}, {}, {"check_run_url": "test/check-runs/22"}), ({}, {}, {"runner_group_id": 3}),
+            ({}, {}, {"runner_id": 11}), ({}, {"runner_id": None}, {}), ({}, {}, {"runner_id": None}),
         ]:
             answers = [run | changes, {"jobs": []}, {"jobs": [before | build_changes, current | sign_changes]}]
             with patch.dict(os.environ, env), patch.object(relay, "github", side_effect=answers) as request, \
