@@ -12,6 +12,36 @@ import ruff_inventory
 
 
 class MonorepoGovernanceTests(unittest.TestCase):
+    def test_workflow_mirror_requires_own_repo_and_both_immutable_pins(self):
+        catalog, mirror = "a" * 40, "b" * 40
+        config = dict(repository="org/app", actions_ref=catalog, workflow_mirror_ref=mirror)
+        caller = (
+            f"  uses: org/app/.github/workflows/reusable-monorepo-ci.yml@{mirror}\n"
+            f"    actions-revision: {catalog}"
+        )
+
+        def check(source, profile):
+            governance.verify_caller("ci.yml", source, "monorepo-ci", profile)
+
+        with patch.dict("os.environ", GITHUB_REPOSITORY="org/app"):
+            check(caller, config)
+            for bad in (
+                caller.replace("org/app", "other/app"),
+                caller.replace(mirror, "master"),
+                caller.replace(catalog, mirror),
+                caller.replace(mirror, catalog),
+                caller + "\n  steps:",
+            ):
+                with self.assertRaises(ValueError):
+                    check(bad, config)
+            with self.assertRaises(ValueError):
+                check(caller, {"actions_ref": catalog})
+            upstream = caller.replace("org/app", "cobycloud/actions").replace(mirror, catalog)
+            check(upstream, {"actions_ref": catalog})
+        with patch.dict("os.environ", GITHUB_REPOSITORY="other/app"):
+            with self.assertRaises(ValueError):
+                check(caller, config)
+
     def test_linked_selection_skips_only_unlinked_or_non_executable_records(self):
         linked = {"feature_ids": ["feat:a"], "id": "test:a"}
         run = {"argv": ["pytest"]}
