@@ -330,7 +330,7 @@ jobs:
   trusted:
     # Signing runs independently, with no source checkout or BuildKit lease.
     if: >-
-      inputs.runner == 'shortlived' && startsWith(inputs.trusted-digest, 'sha256:') &&
+      inputs.runner == 'groupsum-trusted' && startsWith(inputs.trusted-digest, 'sha256:') &&
       github.event_name == 'push' &&
       github.repository_id == '1446920242' && github.repository == 'groupsum/envelope-relay' &&
       github.event.repository.private && github.event.created && !github.event.deleted && !github.event.forced &&
@@ -344,8 +344,8 @@ jobs:
        (inputs.image == 'ghcr.io/groupsum/envelope-relay-uix' && inputs.dockerfile == 'pkgs/relay-uix/Dockerfile' &&
         inputs.build-args == format('RELAY_IMAGE_VERSION={0}', github.ref_name)))
     runs-on:
-      group: shortlived
-      labels: [self-hosted, Linux, X64, sad-lewin, shortlived]
+      group: groupsum-trusted
+      labels: [self-hosted, Linux, X64, sad-lewin, groupsum-trusted]
     timeout-minutes: 30
     permissions:
       actions: read
