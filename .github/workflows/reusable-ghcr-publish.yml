@@ -85,12 +85,16 @@ permissions:
 
 jobs:
   publish:
-    # Only the private caller may request an isolated build slot. Never
-    # route its digest through the general publisher or rebuild at signing.
+    # The caller selects compute. A digest must go through the separate signer.
     if: >-
-      inputs.trusted-digest == '' && inputs.runner != 'groupsum-trusted' &&
+      inputs.trusted-digest == '' && inputs.runner != '' &&
       (github.repository_owner_id != '154551293' ||
-       contains(fromJSON('["shortlived","ubuntu-latest","ubuntu-22.04","ubuntu-24.04","ubuntu-26.04","ubuntu-24.04-arm","ubuntu-22.04-arm"]'), inputs.runner))
+       contains(fromJSON('["ubuntu-latest","ubuntu-22.04","ubuntu-24.04","ubuntu-26.04","ubuntu-24.04-arm","ubuntu-22.04-arm"]'), inputs.runner) ||
+       (github.event.repository.private && github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/master' &&
+        github.workflow_ref == format('{0}/.github/workflows/publish-production-image.yml@refs/heads/master', github.repository) &&
+        inputs.visibility == 'private' && !inputs.setup-qemu && inputs.platforms == 'linux/amd64' &&
+        inputs.image == format('ghcr.io/{0}', github.repository) && inputs.revision != ''))
     runs-on: ${{ inputs.runner }}
     outputs:
       digest: ${{ steps.push.outputs.digest }}
@@ -330,7 +334,7 @@ jobs:
   trusted:
     # Signing runs independently, with no source checkout or BuildKit lease.
     if: >-
-      inputs.runner == 'groupsum-trusted' && startsWith(inputs.trusted-digest, 'sha256:') &&
+      inputs.runner != '' && startsWith(inputs.trusted-digest, 'sha256:') &&
       github.event_name == 'push' &&
       github.repository_id == '1446920242' && github.repository == 'groupsum/envelope-relay' &&
       github.event.repository.private && github.event.created && !github.event.deleted && !github.event.forced &&
@@ -343,9 +347,7 @@ jobs:
         startsWith(inputs.build-args, 'RELAY_API_IMAGE=ghcr.io/groupsum/envelope-relay-api@sha256:')) ||
        (inputs.image == 'ghcr.io/groupsum/envelope-relay-uix' && inputs.dockerfile == 'pkgs/relay-uix/Dockerfile' &&
         inputs.build-args == format('RELAY_IMAGE_VERSION={0}', github.ref_name)))
-    runs-on:
-      group: groupsum-trusted
-      labels: [self-hosted, Linux, X64, sad-lewin, groupsum-trusted]
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     permissions:
       actions: read

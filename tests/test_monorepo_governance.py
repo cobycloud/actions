@@ -74,10 +74,12 @@ class MonorepoGovernanceTests(unittest.TestCase):
         for name, count in (("monorepo-ci", 4), ("ssot-governance", 1)):
             path = Path(__file__).resolve().parents[1] / ".github/workflows"
             workflow = (path / f"reusable-{name}.yml").read_text()
+            self.assertNotIn("shortlived", workflow)
+            self.assertIn("default: ubuntu-24.04", workflow)
             for guard in (
-                "inputs.shortlived && github.event.repository.private",
+                "github.event.repository.private",
                 "github.event.pull_request.head.repo.full_name == github.repository",
-                '"ubuntu-24.04"',
+                "&& inputs.runner || 'ubuntu-24.04'",
             ):
                 self.assertEqual(workflow.count(guard), count)
             if name == "monorepo-ci":
