@@ -3,10 +3,10 @@ name: Monorepo CI
 on:
   workflow_call:
     inputs:
-      shortlived:
-        description: Use isolated runners for private same-repository runs.
-        type: boolean
-        default: false
+      runner:
+        description: Runner label for private, same-repository checks. Forks use GitHub-hosted Ubuntu.
+        type: string
+        default: ubuntu-24.04
       test-fixtures:
         description: Enable repository setup and cleanup for native and linked tests.
         type: boolean
@@ -31,10 +31,10 @@ jobs:
   policy:
     name: Repository conformance and package index
     runs-on: >-
-      ${{ fromJSON(inputs.shortlived && github.event.repository.private &&
+      ${{ github.event.repository.private &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
-          && '{"group":"shortlived","labels":["Linux","X64"]}' || '"ubuntu-24.04"') }}
+          && inputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 20
     outputs:
       pypi: ${{ steps.layout.outputs.pypi }}
@@ -89,10 +89,10 @@ jobs:
     name: Native workspace and isolated artifacts
     needs: policy
     runs-on: >-
-      ${{ fromJSON(inputs.shortlived && github.event.repository.private &&
+      ${{ github.event.repository.private &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
-          && '{"group":"shortlived","labels":["Linux","X64"]}' || '"ubuntu-24.04"') }}
+          && inputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
       - name: Require an immutable catalog reference
@@ -160,10 +160,10 @@ jobs:
     name: SSOT ${{ matrix.gate }}
     needs: policy
     runs-on: >-
-      ${{ fromJSON(inputs.shortlived && github.event.repository.private &&
+      ${{ github.event.repository.private &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
-          && '{"group":"shortlived","labels":["Linux","X64"]}' || '"ubuntu-24.04"') }}
+          && inputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: ${{ inputs.test-fixtures && 60 || 20 }}
     strategy:
       fail-fast: false
@@ -220,10 +220,10 @@ jobs:
     if: always()
     needs: [policy, workspace, ssot]
     runs-on: >-
-      ${{ fromJSON(inputs.shortlived && github.event.repository.private &&
+      ${{ github.event.repository.private &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
-          && '{"group":"shortlived","labels":["Linux","X64"]}' || '"ubuntu-24.04"') }}
+          && inputs.runner || 'ubuntu-24.04' }}
     steps:
       - name: Require every gate to pass
         env:

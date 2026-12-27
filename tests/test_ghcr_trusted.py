@@ -66,20 +66,25 @@ class TrustedRelease(unittest.TestCase):
                      "github.event_name == 'push'", "github.event.repository.private",
                      "github.event.created", "!github.event.deleted", "!github.event.forced",
                      "startsWith(github.ref, 'refs/tags/v')", "github.workflow_ref == format(",
-                     "inputs.runner == 'shortlived'", "startsWith(inputs.trusted-digest, 'sha256:')", "inputs.visibility == 'private'",
+                     "inputs.runner != ''", "startsWith(inputs.trusted-digest, 'sha256:')", "inputs.visibility == 'private'",
                      "inputs.platforms == 'linux/amd64'", "!inputs.setup-qemu", "inputs.docker-api-version == ''"):
             self.assertIn(term, guard)
         legacy = WORKFLOW.split("\n  publish:\n")[1].split("    runs-on:", 1)[0]
         self.assertIn("github.repository_owner_id != '154551293'", legacy)
         labels = json.loads(legacy.split("fromJSON('")[1].split("')")[0])
-        self.assertIn("shortlived", labels)
-        self.assertTrue(all(label == "shortlived" or label.startswith("ubuntu-") for label in labels))
+        self.assertNotIn("shortlived", WORKFLOW)
+        self.assertTrue(all(label.startswith("ubuntu-") for label in labels))
         self.assertIn("jobs.publish.outputs.digest || jobs.trusted.outputs.digest", WORKFLOW)
-        self.assertIn("group: shortlived", NATIVE)
+        self.assertEqual(WORKFLOW.count("runs-on: ${{ inputs.runner }}"), 2)
         self.assertIn("actions: read", NATIVE)
         self.assertIn("id-token: write", NATIVE)
         self.assertNotIn("attestations: write", NATIVE)
-        self.assertNotIn("group: groupsum-trusted", NATIVE)
+        self.assertNotIn("groupsum-trusted", WORKFLOW)
+        self.assertIn("github.event.repository.private", legacy)
+        self.assertIn("github.event_name == 'workflow_dispatch'", legacy)
+        self.assertIn("publish-production-image.yml@refs/heads/master", legacy)
+        self.assertIn("inputs.image == format('ghcr.io/{0}', github.repository)", legacy)
+        self.assertIn("inputs.trusted-digest == ''", legacy)
         self.assertNotIn("path: relay", NATIVE)
         self.assertNotIn("setup-buildx-action", NATIVE)
         self.assertNotIn("inputs.certificate-identity-regexp", NATIVE)
