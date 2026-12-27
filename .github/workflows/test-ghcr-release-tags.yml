@@ -8,6 +8,8 @@ on:
       - tests/test_ghcr_release_tags.py
       - tests/test_ghcr_pull.py
       - tests/test_ghcr_private.py
+      - tests/test_ghcr_trusted.py
+      - tools/relay_ghcr.py
       - actions/ghcr-pull/**
   pull_request:
     paths:
@@ -16,6 +18,8 @@ on:
       - tests/test_ghcr_release_tags.py
       - tests/test_ghcr_pull.py
       - tests/test_ghcr_private.py
+      - tests/test_ghcr_trusted.py
+      - tools/relay_ghcr.py
       - actions/ghcr-pull/**
 
 permissions:
@@ -32,3 +36,5 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_ghcr_pull.py -v
       - name: Test private package visibility verification
         run: python3 -m unittest discover -s tests -p test_ghcr_private.py -v
+      - name: Verify trusted runner and private BuildKit publication boundaries
+        run: python3 -m unittest discover -s tests -p test_ghcr_trusted.py -v
