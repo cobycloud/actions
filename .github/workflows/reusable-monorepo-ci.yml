@@ -7,6 +7,10 @@ on:
         description: Use isolated runners for private same-repository runs.
         type: boolean
         default: false
+      linked-workers:
+        description: Opt into isolated SSOT contract execution (1–4 workers, 0 keeps serial behavior).
+        type: number
+        default: 0
       test-fixtures:
         description: Enable repository setup and cleanup for native and linked tests.
         type: boolean
@@ -164,7 +168,8 @@ jobs:
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
           && '{"group":"shortlived","labels":["Linux","X64"]}' || '"ubuntu-24.04"') }}
-    timeout-minutes: ${{ inputs.test-fixtures && 60 || 20 }}
+    # Temporary headroom while collecting linked execution timings.
+    timeout-minutes: ${{ inputs.test-fixtures && 60 || (matrix.gate == 'linked' && inputs.linked-workers && 45) || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -204,6 +209,7 @@ jobs:
       - name: Check the SSOT registry
         env:
           SSOT_GATE: ${{ matrix.gate }}
+          SSOT_LINKED_WORKERS: ${{ matrix.gate == 'linked' && inputs.linked-workers || 0 }}
         run: python3 "$HELPER" "$SSOT_GATE" "$RUNNER_TEMP/ssot"
       - name: Release test fixtures
         if: always() && inputs.test-fixtures && matrix.gate == 'linked'
