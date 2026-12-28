@@ -93,8 +93,11 @@ package = false
 [tool.uv.workspace]
 members = ["pkgs/*/*"]
 
+[tool.pytest.ini_options]
+addopts = ["--pylicense-package=qualification-facade"]
+
 [dependency-groups]
-test = ["pytest==9.2.0", "license-gate==0.1.3"]
+test = ["pytest==9.2.0", "license-gate==0.1.4"]
 governance = ["index.toml==0.3.5", "readme-standards==0.2.0", "ssot-registry==0.3.0"]
 dev = [{include-group = "test"}, {include-group = "governance"}]
 """
