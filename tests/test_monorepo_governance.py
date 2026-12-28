@@ -87,13 +87,17 @@ class MonorepoGovernanceTests(unittest.TestCase):
                 self.assertIn("ruff check tests pkgs", workflow)
                 self.assertIn("ty check tests pkgs", workflow)
                 self.assertIn("needs: [policy, workspace, ssot]", workflow)
+                self.assertIn("matrix.gate == 'linked' && inputs.linked-workers || 0", workflow)
+                self.assertIn("inputs.test-fixtures && 60 || (matrix.gate == 'linked' && inputs.linked-workers && 45) || 20", workflow)
 
     def test_linked_report_requires_each_case_to_pass_once(self):
         report = {
             "resolved_tests": [{"id": "tst:layout"}],
             "cases": [{"test_id": "tst:layout", "outcome": "passed"}],
         }
-        governance.verify_report(report)
+        governance.verify_report(report, requested=["tst:layout"])
+        with self.assertRaises(ValueError):
+            governance.verify_report(report, requested=["tst:layout", "tst:omitted"])
         for cases in (
             [],
             [{"test_id": "tst:layout", "outcome": "skipped"}],

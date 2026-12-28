@@ -301,13 +301,14 @@ def registries(root, config):
     return {key: inside(root, value) for key, value in sorted(members.items())}
 
 
-def verify_report(report):
+def verify_report(report, requested=None):
     expected = [row["id"] for row in report.get("resolved_tests", [])]
     if "resolved_test_ids" in report:
         expected = report["resolved_test_ids"]
     actual = [row["test_id"] for row in report["cases"] if row["outcome"] == "passed"]
     if (
         not expected
+        or (requested is not None and sorted(requested) != sorted(expected))
         or len(expected) != len(set(expected))
         or len(actual) != len(report["cases"])
         or sorted(actual) != sorted(expected)
@@ -371,7 +372,7 @@ def ssot_checks(root, config, reports, mode):
                 "--evidence-output",
                 str(report),
             )
-            verify_report(json_file(report))
+            verify_report(json_file(report), requested=ids)
 
 
 def coverage(root, rows, minimum, reports):
