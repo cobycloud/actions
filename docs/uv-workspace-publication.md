@@ -5,6 +5,9 @@ Call `reusable-uv-workspace-distributions.yml` with the shared Actions commit pi
 ## README gate
 
 Pin `readme-standards==0.2.0` in the root `governance` group and commit `uv.lock`.
+For per-brand badge colors, use the exact entry `"readme-standards==0.3.0"` in that
+group instead. The installed version must match. Ranges and indirect requirements
+do not opt in to 0.3.0.
 The README gate runs with that locked group on Python 3.12. It requires
 `workspace-guide-v1` in the root manifest and `package-guide-v1` in every
 member manifest, including facades. It checks each README independently of its
