@@ -23,7 +23,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
-README_STANDARDS_VERSION = "0.2.0"
+DEFAULT_README_STANDARDS_VERSION = "0.2.0"
 
 
 def run(*command, cwd=None, capture=False, env=None):
@@ -102,18 +102,26 @@ def discover():
     return ordered
 
 
-def check_readmes():
+def check_readme_version(manifest):
+    # Only a direct, exact governance pin opts into brand palettes.
+    governance = manifest.get("dependency-groups", {}).get("governance", [])
+    expected = DEFAULT_README_STANDARDS_VERSION
+    if "readme-standards==0.3.0" in governance:
+        expected = "0.3.0"
     try:
         installed = version("readme-standards")
     except PackageNotFoundError:
         installed = "absent"
-    if installed != README_STANDARDS_VERSION:
+    if installed != expected:
         raise ValueError(
             f"The locked governance environment must install readme-standards=="
-            f"{README_STANDARDS_VERSION}; found {installed}"
+            f"{expected}; found {installed}"
         )
 
+
+def check_readmes():
     root = Path.cwd().resolve()
+    check_readme_version(document(root / "pyproject.toml"))
     member_paths = {
         Path(row["path"]).resolve().relative_to(root)
         for row in workspace_metadata()["members"]

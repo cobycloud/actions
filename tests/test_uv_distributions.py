@@ -326,7 +326,23 @@ order = 70
             with self.assertRaisesRegex(
                 ValueError, "readme-standards==0.2.0; found 0.1.8"
             ):
-                workspace.check_readmes()
+                with patch.object(workspace, "document", return_value={}):
+                    workspace.check_readmes()
+
+    def test_palette_support_requires_a_matching_governance_pin(self):
+        pinned = {"dependency-groups": {"governance": ["readme-standards==0.3.0"]}}
+        with patch.object(workspace, "version", return_value="0.3.0"):
+            workspace.check_readme_version(pinned)
+            for deps in ([], ["readme-standards>=0.3.0"], ["readme-standards==0.2.0"]):
+                with self.subTest(deps=deps), self.assertRaisesRegex(ValueError, "found 0.3.0"):
+                    workspace.check_readme_version({"dependency-groups": {"governance": deps}})
+        with patch.object(workspace, "version", return_value="0.2.0"):
+            workspace.check_readme_version({})
+            with self.assertRaisesRegex(ValueError, "readme-standards==0.3.0; found 0.2.0"):
+                workspace.check_readme_version(pinned)
+        with patch.object(workspace, "version", return_value="0.3.1"):
+            with self.assertRaisesRegex(ValueError, "found 0.3.1"):
+                workspace.check_readme_version(pinned)
 
     def test_publisher_reuses_verified_files_and_stops_on_conflict(self):
         members = [
