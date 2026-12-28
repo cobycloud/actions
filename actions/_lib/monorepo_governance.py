@@ -1,6 +1,7 @@
 """Shared, read-only governance checks and release-candidate planning."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -331,14 +332,28 @@ def linked_ids(rows):
 
 def ssot_checks(root, config, reports, mode):
     members = registries(root, config)
+    source = run("git", "rev-parse", "HEAD", capture=True).strip()
+    if source != os.getenv("GITHUB_SHA", source):
+        raise ValueError("Registry checkout differs from the workflow candidate")
+    manifest = {"candidate_sha": source, "reports": []}
     for index, (registry_id, path) in enumerate(members.items()):
         print(f"{mode}: {registry_id}", flush=True)
         relative = str(path.relative_to(root))
         report = reports / f"{mode}-{index}.json"
         if mode == "validate":
-            report.write_text(
-                run(*UV, "ssot", "validate", relative, capture=True), encoding="utf-8"
-            )
+            native = inside(path, ".ssot/reports/validation.report.json")
+            original = native.read_bytes() if native.exists() else None
+            try:
+                native.unlink(missing_ok=True)
+                run(*UV, "ssot", "validate", relative, "--write-report")
+                if json_file(native).get("passed") is not True:
+                    raise ValueError(f"Failed SSOT validation for {registry_id}")
+                shutil.copyfile(native, report)
+            finally:
+                if original is None:
+                    native.unlink(missing_ok=True)
+                else:
+                    native.write_bytes(original)
         elif mode == "preview":
             report.write_text(
                 run(
@@ -373,6 +388,11 @@ def ssot_checks(root, config, reports, mode):
                 str(report),
             )
             verify_report(json_file(report), requested=ids)
+        manifest["reports"].append({
+            "registry_id": registry_id, "path": relative, "file": report.name,
+            "sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+        })
+    write_report(reports / "manifest.json", manifest)
 
 
 def coverage(root, rows, minimum, reports):
@@ -408,7 +428,8 @@ def coverage(root, rows, minimum, reports):
         raise ValueError("Coverage completed without XML and HTML reports")
 
 
-def native_artifacts(root, rows, ecosystem):
+def native_artifacts(root, rows, ecosystem, reports):
+    packages = []
     for row in rows:
         if row["ecosystem"] != ecosystem:
             continue
@@ -461,6 +482,22 @@ def native_artifacts(root, rows, ecosystem):
                 row["name"],
                 cwd=directory,
             )
+            target = reports / tarball.name
+            if target.exists():
+                raise ValueError("Duplicate npm tarball")
+            shutil.copyfile(tarball, target)
+            packages.append({
+                "id": row["id"], "name": row["name"],
+                "version": json_file(path / "package.json")["version"],
+                "file": target.name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+            })
+    if ecosystem == "npm":
+        if not packages:
+            raise ValueError("No indexed npm packages tested")
+        write_report(reports / "npm.json", {
+            "source": run("git", "rev-parse", "HEAD", capture=True).strip(),
+            "packages": packages,
+        })
 
 
 def release_record(root, release_id, status):
@@ -581,7 +618,7 @@ def main():
     elif args.command == "prepare":
         prepare(root, rows, os.environ["RELEASE_ID"], args.reports)
     elif args.command.endswith("-artifacts"):
-        native_artifacts(root, rows, args.command.removesuffix("-artifacts"))
+        native_artifacts(root, rows, args.command.removesuffix("-artifacts"), args.reports)
     else:
         ssot_checks(root, config, args.reports, args.command)
 

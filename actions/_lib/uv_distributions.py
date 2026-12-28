@@ -347,6 +347,22 @@ assert '"editable": true' not in (d.read_text('direct_url.json') or '')
     run("uv", "pip", "check", "--python", str(python), cwd=cwd)
 
 
+def check_typed_consumer(member_root, artifact, venv, cell):
+    consumer = member_root / "tests/typing/consumer.py"
+    if not consumer.is_file():
+        return
+    if artifact.suffix == ".whl":
+        markers = [p.relative_to(member_root / "src").as_posix()
+                   for p in (member_root / "src").rglob("py.typed")]
+        with ZipFile(artifact) as wheel:
+            if not markers or not set(markers) <= set(wheel.namelist()):
+                raise ValueError(f"{artifact.name}: missing py.typed")
+    probe = cell / "consumer.py"
+    shutil.copyfile(consumer, probe)
+    run("ty", "check", "--python", str(venv), str(probe), cwd=cell)
+    run(str(interpreter(venv)), "-I", str(probe), cwd=cell)
+
+
 def isolated(bundle, python_version, license_plugin):
     root = Path.cwd()
     members = load_bundle(bundle, run("git", "rev-parse", "HEAD", capture=True).strip())
@@ -367,6 +383,7 @@ def isolated(bundle, python_version, license_plugin):
     if license_plugin != "license-gate":
         raise ValueError("The installed-artifact gate requires license-gate")
     tested = {}
+    audits = {}
     with TemporaryDirectory(prefix="uv-distributions-") as directory:
         temporary = Path(directory).resolve()
         if temporary.is_relative_to(root):
@@ -452,6 +469,7 @@ def isolated(bundle, python_version, license_plugin):
                     cwd=cell,
                 )
                 check_install(python, member, cell)
+                check_typed_consumer(member_root, artifact, venv, cell)
                 audit = [
                     f"--pylicense-package={member['name']}",
                     "--pylicense-mode=aggregate",
@@ -481,6 +499,7 @@ def isolated(bundle, python_version, license_plugin):
                     raise ValueError(
                         f"{member['name']}: expected exactly one passing license audit"
                     )
+                audits.setdefault(member["name"], {})[artifact.name] = digest(artifact)
             tested[member["name"]] = member["files"]
     if not tested:
         raise ValueError(f"No members tested on Python {python_version}")
@@ -490,6 +509,7 @@ def isolated(bundle, python_version, license_plugin):
             "source": run("git", "rev-parse", "HEAD", capture=True).strip(),
             "python": str(version),
             "passed": tested,
+            "license_audits": audits,
         },
     )
 
@@ -659,12 +679,11 @@ def validate_selection(members, distributions):
     return selected
 
 
-def verify_release(bundle, release_id):
+def promotion_scope(release_id, registries):
     registry = json.loads(Path(".ssot/registry.json").read_text(encoding="utf-8"))
     (release,) = [row for row in registry["releases"] if row["id"] == release_id]
     if release["status"] != "promoted":
         raise ValueError(f"{release_id}: expected promoted SSOT release")
-    members = load_bundle(bundle, run("git", "rev-parse", "HEAD", capture=True).strip())
     snapshots = [
         json.loads(path.read_text(encoding="utf-8"))
         for path in Path(".ssot/releases").glob("*/release.snapshot.json")
@@ -704,10 +723,13 @@ def verify_release(bundle, release_id):
     if (
         approval["release_id"] != release_id
         or set(approval["boundary_ids"]) != boundaries
-        or approval["registry"] not in {"pypi.org", "test.pypi.org"}
+        or approval["registry"] not in registries
     ):
         raise ValueError("Publication scope differs from release, boundary or registry")
-    validate_selection(members, approval["distributions"])
+    return approval, boundaries
+
+
+def verify_boundaries(bundle, boundaries):
     for index, boundary in enumerate(sorted(boundaries)):
         report = bundle / f"boundary-tests-{index}.json"
         run(
@@ -725,6 +747,13 @@ def verify_release(bundle, release_id):
             str(report),
         )
         verify_ssot_report(report)
+
+
+def verify_release(bundle, release_id):
+    members = load_bundle(bundle, run("git", "rev-parse", "HEAD", capture=True).strip())
+    approval, boundaries = promotion_scope(release_id, {"pypi.org", "test.pypi.org"})
+    validate_selection(members, approval["distributions"])
+    verify_boundaries(bundle, boundaries)
     write_json(
         bundle / "publication.json",
         {**approval, "source": run("git", "rev-parse", "HEAD", capture=True).strip()},

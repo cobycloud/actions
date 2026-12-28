@@ -1,0 +1,188 @@
+name: Scoped npm release
+on:
+  workflow_call:
+    inputs:
+      actions-revision:
+        required: true
+        type: string
+      package-id:
+        required: true
+        type: string
+      release-id:
+        type: string
+        default: ''
+      publish:
+        type: boolean
+        default: false
+      create-release:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require protected default branch dispatch
+        env:
+          PROTECTED: ${{ github.ref_protected }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CATALOG_REF: ${{ inputs.actions-revision }}
+          RELEASE_ID: ${{ inputs.release-id }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" && "$PROTECTED" == true ]]
+          [[ "$CATALOG_REF" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PUBLISH" == false || "$RELEASE_ID" =~ ^rel:[a-z0-9][a-z0-9._-]*$ ]]
+
+  qualify:
+    needs: guard
+    uses: ./.github/workflows/reusable-monorepo-ci.yml
+    with:
+      actions-revision: ${{ inputs.actions-revision }}
+      linked-workers: 3
+      retain-npm: true
+
+  candidate:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      file: ${{ steps.check.outputs.file }}
+      name: ${{ steps.check.outputs.name }}
+      version: ${{ steps.check.outputs.version }}
+      sha256: ${{ steps.check.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: cobycloud/actions
+          ref: ${{ inputs.actions-revision }}
+          path: .cobycloud-actions
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: monorepo-npm-artifacts
+          path: ${{ runner.temp }}/npm
+      - id: check
+        env:
+          PACKAGE_ID: ${{ inputs.package-id }}
+          PUBLISH: ${{ inputs.publish }}
+          RELEASE_ID: ${{ inputs.release-id }}
+          UV_PYTHON: '3.12'
+        run: uv run --no-project --with packaging==26.4 python .cobycloud-actions/actions/_lib/npm_candidate.py "$RUNNER_TEMP/npm"
+      - name: Rehearse publication of the tested tarball
+        env:
+          FILE: ${{ steps.check.outputs.file }}
+        run: npm publish --dry-run --ignore-scripts --access public "$RUNNER_TEMP/npm/$FILE"
+      - if: inputs.publish
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: npm-boundary-tests
+          path: ${{ runner.temp }}/npm/boundary-tests-*.json
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: monorepo-npm-artifacts
+      - name: Publish and verify registry integrity and channel
+        env:
+          FILE: ${{ needs.candidate.outputs.file }}
+          SHA: ${{ needs.candidate.outputs.sha256 }}
+          NAME: ${{ needs.candidate.outputs.name }}
+          VERSION: ${{ needs.candidate.outputs.version }}
+        run: |
+          echo "$SHA  ./$FILE" | sha256sum --check -
+          integrity="sha512-$(openssl dgst -sha512 -binary "./$FILE" | openssl base64 -A)"
+          if ! npm view "$NAME@$VERSION" dist.integrity > /dev/null 2> lookup; then
+            grep -q E404 lookup || exit 1
+            npm publish --access public --provenance --ignore-scripts --tag latest "./$FILE"
+          fi
+          for attempt in {1..12}; do
+            if [[ "$(npm view "$NAME@$VERSION" dist.integrity)" == "$integrity" && "$(npm view "$NAME" dist-tags.latest)" == "$VERSION" ]]; then
+              jq --arg sha "$SHA" --arg sri "$integrity" '.packages |= map(select(.sha256 == $sha)) | .integrity=$sri | .channel="latest"' npm.json > delivery.json
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: npm-readback
+          path: delivery.json
+          if-no-files-found: error
+
+  checkpoint:
+    needs: [candidate, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: '0.13.6'
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: npm-readback
+          path: ${{ runner.temp }}/closure
+      - name: Produce SSOT publication patch for review
+        env:
+          RELEASE_ID: ${{ inputs.release-id }}
+          UV_PYTHON: '3.12'
+        run: |
+          mkdir -p .ssot/evidence/delivery
+          cp "$RUNNER_TEMP/closure/delivery.json" ".ssot/evidence/delivery/npm-$GITHUB_SHA.json"
+          uv run --locked ssot release publish . --release-id "$RELEASE_ID"
+          uv run --locked ssot validate .
+          git add -N -- .ssot
+          git diff --binary -- .ssot > "$RUNNER_TEMP/closure/npm-publication.patch"
+          test -s "$RUNNER_TEMP/closure/npm-publication.patch"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: npm-publication-checkpoint
+          path: ${{ runner.temp }}/closure
+      - if: inputs.create-release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: monorepo-npm-artifacts
+          path: ${{ runner.temp }}/npm
+      - if: inputs.create-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILE: ${{ needs.candidate.outputs.file }}
+          SHA: ${{ needs.candidate.outputs.sha256 }}
+          TAG: ${{ needs.candidate.outputs.name }}@${{ needs.candidate.outputs.version }}
+        run: |
+          artifact="$RUNNER_TEMP/npm/$FILE"
+          echo "$SHA  $artifact" | sha256sum --check -
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$artifact" --clobber
+          else
+            gh release create "$TAG" "$artifact" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          fi
