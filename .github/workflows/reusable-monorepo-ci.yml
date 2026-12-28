@@ -3,6 +3,10 @@ name: Monorepo CI
 on:
   workflow_call:
     inputs:
+      retain-npm:
+        description: Retain the exact isolated npm candidates for scoped publication.
+        type: boolean
+        default: false
       shortlived:
         description: Use isolated runners for private same-repository runs.
         type: boolean
@@ -67,21 +71,51 @@ jobs:
         id: layout
         run: python3 "$HELPER" layout "$RUNNER_TEMP/governance"
       - name: Verify resolved workspace and package index
+        id: index
         run: |
           uv lock --check
           uv run --locked --all-packages python "$HELPER" index "$RUNNER_TEMP/governance"
       - name: Check workspace and member READMEs
+        id: readmes
         run: uv run --locked --all-packages python .cobycloud-actions/actions/_lib/uv_distributions.py readmes
       - name: Check Python style and types
+        id: typing
         env:
           BASELINE: ${{ inputs.ruff-baseline-sha256 }}
         run: |
+          extra=()
+          if [[ -d scripts ]]; then extra+=(scripts); fi
           if [[ -n "$BASELINE" ]]; then
             uv run --locked --all-packages python .cobycloud-actions/actions/_lib/ruff_inventory.py
+            if (( ${#extra[@]} )); then uv run --locked --all-packages ruff check scripts; fi
           else
-            uv run --locked --all-packages ruff check tests pkgs
+            uv run --locked --all-packages ruff check tests pkgs "${extra[@]}"
           fi
-          uv run --locked --all-packages ty check tests pkgs
+          uv run --locked --all-packages ty check tests pkgs "${extra[@]}"
+      - name: Report gate outcomes
+        if: always()
+        env:
+          LAYOUT: ${{ steps.layout.outcome }}
+          INDEX: ${{ steps.index.outcome }}
+          READMES: ${{ steps.readmes.outcome }}
+          TYPING: ${{ steps.typing.outcome }}
+        run: |
+          failed=0
+          echo '| Gate | Result |' >> "$GITHUB_STEP_SUMMARY"
+          echo '| --- | --- |' >> "$GITHUB_STEP_SUMMARY"
+          result="$LAYOUT"
+          echo "| Repository conformance | $result |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == success || "$result" == inapplicable* ]] || failed=1
+          result="$INDEX"
+          echo "| Package index | $result |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == success || "$result" == inapplicable* ]] || failed=1
+          result="$READMES"
+          echo "| README standards | $result |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == success || "$result" == inapplicable* ]] || failed=1
+          result="$TYPING"
+          echo "| Python typing | $result |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == success || "$result" == inapplicable* ]] || failed=1
+          exit "$failed"
       - if: steps.layout.outcome == 'success'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -131,11 +165,13 @@ jobs:
         if: inputs.test-fixtures
         run: bash .github/scripts/test-fixtures.sh start
       - name: Run the native Python suite
+        id: pytest
         run: uv run --locked --all-packages pytest --import-mode=importlib
       - name: Release test fixtures
         if: always() && inputs.test-fixtures
         run: bash .github/scripts/test-fixtures.sh stop
-      - name: Test the installed Python wheel and sdist
+      - name: Test the installed Python wheel and sdist including License Gate
+        id: isolated
         if: needs.policy.outputs.pypi == 'true'
         run: |
           helper=.cobycloud-actions/actions/_lib/uv_distributions.py
@@ -143,22 +179,76 @@ jobs:
           uv run --locked --all-packages python "$helper" build "$bundle"
           uv run --locked --all-packages python "$helper" isolated "$bundle" --python "$UV_PYTHON"
           uv run --locked --all-packages python "$helper" coverage "$bundle" "$bundle" "$GITHUB_SHA"
+      - name: Verify license audit coverage for every candidate
+        id: licenses
+        if: needs.policy.outputs.pypi == 'true'
+        run: |
+          jq -e --arg source "$GITHUB_SHA" '.source == $source and (.passed | length > 0) and .license_audits == .passed' "$RUNNER_TEMP/monorepo-python-artifacts/artifact-tests.json"
       - if: always() && needs.policy.outputs.pypi == 'true'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: monorepo-python-artifacts
           path: ${{ runner.temp }}/monorepo-python-artifacts
           if-no-files-found: error
-      - name: Run pnpm tests and verify packed packages
+      - name: Native Vitest and workspace checks
+        id: vitest
+        if: needs.policy.outputs.npm == 'true'
+        run: pnpm test
+      - name: Verify packed npm packages
+        id: npm
         if: needs.policy.outputs.npm == 'true'
         run: |
-          pnpm test
           python3 "$HELPER" npm-artifacts "$RUNNER_TEMP/native"
+      - name: Retain the tested npm tarballs
+        if: inputs.retain-npm && needs.policy.outputs.npm == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: monorepo-npm-artifacts
+          path: ${{ runner.temp }}/native
+          if-no-files-found: error
       - name: Test Cargo workspace and verify packaged crates
+        id: cargo
         if: needs.policy.outputs.cargo == 'true'
         run: |
           cargo test --workspace --locked
           python3 "$HELPER" cargo-artifacts "$RUNNER_TEMP/native"
+      - name: Report gate outcomes
+        if: always()
+        env:
+          PYTEST: ${{ steps.pytest.outcome }}
+          LICENSES: ${{ steps.licenses.outcome }}
+          ISOLATED: ${{ steps.isolated.outcome }}
+          VITEST: ${{ steps.vitest.outcome }}
+          NPM: ${{ steps.npm.outcome }}
+          CARGO: ${{ steps.cargo.outcome }}
+        run: |
+          failed=0
+          echo '| Gate | Result |' >> "$GITHUB_STEP_SUMMARY"
+          echo '| --- | --- |' >> "$GITHUB_STEP_SUMMARY"
+          result="$PYTEST"
+          echo "| Native pytest | $result |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == success || "$result" == inapplicable* ]] || failed=1
+          result="$LICENSES"
+          if [[ "$result" == skipped && "${{ needs.policy.outputs.pypi }}" == false ]]; then result="inapplicable (no pypi members)"; fi
+          echo "| License and dependency audit | $result |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == success || "$result" == inapplicable* ]] || failed=1
+          result="$ISOLATED"
+          if [[ "$result" == skipped && "${{ needs.policy.outputs.pypi }}" == false ]]; then result="inapplicable (no pypi members)"; fi
+          echo "| Isolated Python packages | $result |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == success || "$result" == inapplicable* ]] || failed=1
+          result="$VITEST"
+          if [[ "$result" == skipped && "${{ needs.policy.outputs.npm }}" == false ]]; then result="inapplicable (no npm members)"; fi
+          echo "| Native Vitest | $result |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == success || "$result" == inapplicable* ]] || failed=1
+          result="$NPM"
+          if [[ "$result" == skipped && "${{ needs.policy.outputs.npm }}" == false ]]; then result="inapplicable (no npm members)"; fi
+          echo "| Isolated npm package | $result |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == success || "$result" == inapplicable* ]] || failed=1
+          result="$CARGO"
+          if [[ "$result" == skipped && "${{ needs.policy.outputs.cargo }}" == false ]]; then result="inapplicable (no cargo members)"; fi
+          echo "| Cargo tests and packaged crates | $result |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == success || "$result" == inapplicable* ]] || failed=1
+          exit "$failed"
 
   ssot:
     name: SSOT ${{ matrix.gate }}
